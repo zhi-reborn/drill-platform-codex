@@ -343,6 +343,8 @@ const props = defineProps<{
   completedSteps: number
   totalSteps: number
   runningSteps?: Screen4RunwayStep[]
+  // 任务卡飞抵终点百分环旁的停靠展示时长（毫秒）；结束后俯冲入环并推进完成数
+  flyerParkMs?: number
 }>()
 
 const rootRef = ref<HTMLElement | null>(null)
@@ -613,6 +615,8 @@ function spawnAbsorbFlyer(
   rootRect: DOMRect,
   dialRect: DOMRect,
 ) {
+  // 停靠时长可经 flyerParkMs 配置：飞抵百分环旁先停留展示（呼吸 + 已完成横幅），再俯冲入环
+  const parkMs = props.flyerParkMs ?? 2000
   const flyer = document.createElement('div')
   flyer.className = 'runway-flyer'
 
@@ -688,7 +692,7 @@ function spawnAbsorbFlyer(
       { transform: parked },
       { transform: `translate(${showX}px, ${showY}px) translate(-50%, -50%) scale(.87)`, offset: .5 },
       { transform: parked },
-    ], { duration: 1050, easing: 'ease-in-out', fill: 'forwards' })
+    ], { duration: parkMs, easing: 'ease-in-out', fill: 'forwards' })
 
     window.setTimeout(() => {
       done.animate([
@@ -704,7 +708,7 @@ function spawnAbsorbFlyer(
         commitMilestoneProgress()
         pulseMilestoneDial()
       }
-    }, 1050)
+    }, parkMs)
   }
   flight.oncancel = () => {
     trails.forEach(({ dot, animation }) => { animation.cancel(); dot.remove() })
