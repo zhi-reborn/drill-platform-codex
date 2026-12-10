@@ -14,6 +14,9 @@ type DrillInstance struct {
 	PlannedStart  *time.Time `gorm:"column:planned_start" json:"planned_start"`
 	CurrentStepID *uint64    `gorm:"type:bigint unsigned;column:current_task_id" json:"current_step_id"`
 	ProgressPct   int        `gorm:"type:int;not null;default:0;column:progress_pct" json:"progress_pct"`
+	// 大屏广播：控制台实时开关与编辑，不绑定演练阶段
+	BroadcastEnabled bool   `gorm:"type:tinyint(1);not null;default:0;column:broadcast_enabled" json:"broadcast_enabled"`
+	BroadcastContent string `gorm:"type:varchar(512);not null;default:'';column:broadcast_content" json:"broadcast_content"`
 	CreatedBy     uint64     `gorm:"type:bigint unsigned;not null;column:created_by" json:"created_by"`
 	CreatedByName string     `gorm:"-" json:"created_by_name"`
 	TemplateName  string     `gorm:"-" json:"template_name"`

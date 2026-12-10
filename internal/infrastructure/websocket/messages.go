@@ -38,6 +38,9 @@ const (
 	EventControlResume    = "control_resume"    // 恢复指令
 	EventControlTerminate = "control_terminate" // 终止指令
 	EventControlComment   = "control_comment"   // 指挥评论
+
+	// 大屏广播事件
+	EventBroadcastUpdate = "broadcast_update" // 广播内容更新
 )
 
 // 通道类型
@@ -147,4 +150,12 @@ type TaskAssignPayload struct {
 	DrillName string `json:"drill_name"`
 	Deadline  int64  `json:"deadline"`
 	Action    string `json:"action"` // assigned, updated, completed, expired
+}
+
+// 大屏广播 Payload 结构
+type BroadcastPayload struct {
+	DrillID  uint   `json:"drill_id"`
+	Enabled  bool   `json:"enabled"`
+	Content  string `json:"content"`
+	Operator string `json:"operator,omitempty"`
 }

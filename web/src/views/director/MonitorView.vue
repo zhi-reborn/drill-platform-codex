@@ -97,6 +97,39 @@
               :status="instance.status === 'completed' ? 'success' : undefined"
             />
           </div>
+          <div class="broadcast-bar">
+            <span class="broadcast-label">
+              <i class="broadcast-led" :class="{ 'is-on': broadcastEnabled }" aria-hidden="true"></i>
+              大屏广播
+            </span>
+            <el-input
+              v-model="broadcastContent"
+              class="broadcast-input"
+              maxlength="120"
+              placeholder="输入滚动播报内容，发布后大屏实时显示"
+              :disabled="broadcastSaving"
+              @keyup.enter="handleBroadcastPublish"
+            >
+              <template #suffix>
+                <span class="broadcast-count">{{ broadcastContent.length }}/120</span>
+              </template>
+            </el-input>
+            <span class="broadcast-switch">
+              <span class="broadcast-switch-text">{{ broadcastEnabled ? '展示中' : '已关闭' }}</span>
+              <el-switch v-model="broadcastEnabled" :disabled="broadcastSaving" @change="handleBroadcastToggle" />
+            </span>
+            <el-button
+              class="broadcast-publish"
+              type="primary"
+              plain
+              size="small"
+              :loading="broadcastSaving"
+              :disabled="!broadcastContent.trim()"
+              @click="handleBroadcastPublish"
+            >
+              发布
+            </el-button>
+          </div>
         </div>
       </el-card>
 
@@ -974,6 +1007,62 @@ const progressPercentage = computed(() => {
   return Math.round((completedSteps.value / totalSteps.value) * 100)
 })
 
+// ===== 大屏广播：控制台实时开关与编辑播报内容 =====
+const broadcastContent = ref('')
+const broadcastEnabled = ref(false)
+const broadcastSaving = ref(false)
+
+// 仅在服务端状态变化时回填输入框，避免步骤事件触发的详情刷新打断正在编辑的内容
+let broadcastSynced = ''
+watch(instance, (value) => {
+  const enabled = Boolean(value?.broadcast_enabled)
+  const content = value?.broadcast_content ?? ''
+  const signature = `${enabled}|${content}`
+  if (signature === broadcastSynced) return
+  broadcastSynced = signature
+  broadcastContent.value = content
+  broadcastEnabled.value = enabled
+}, { immediate: true })
+
+async function applyBroadcast(enabled: boolean, content: string) {
+  if (!instance.value || broadcastSaving.value) return
+  broadcastSaving.value = true
+  try {
+    await drillApi.updateBroadcast(instance.value.id, { enabled, content })
+    instance.value = {
+      ...instance.value,
+      broadcast_enabled: enabled,
+      broadcast_content: content,
+    }
+    broadcastSynced = `${enabled}|${content}`
+    ElMessage.success(enabled ? '广播已发布，大屏实时展示中' : '大屏广播已关闭')
+  } catch {
+    // 请求层已提示错误，这里回退为服务端当前状态
+    broadcastContent.value = instance.value.broadcast_content ?? ''
+    broadcastEnabled.value = Boolean(instance.value.broadcast_enabled)
+    broadcastSynced = `${broadcastEnabled.value}|${broadcastContent.value}`
+  } finally {
+    broadcastSaving.value = false
+  }
+}
+
+function handleBroadcastToggle(value: string | number | boolean) {
+  const enabled = Boolean(value)
+  const content = broadcastContent.value.trim()
+  if (enabled && !content) {
+    ElMessage.warning('请先输入广播内容')
+    broadcastEnabled.value = false
+    return
+  }
+  applyBroadcast(enabled, content)
+}
+
+function handleBroadcastPublish() {
+  const content = broadcastContent.value.trim()
+  if (!content) return
+  applyBroadcast(broadcastEnabled.value, content)
+}
+
 const runningSteps = computed(() => {
   // 只显示叶子节点(非父步骤)的运行中步骤
   return sortedSteps.value.filter(s => s.status === 'running' && !parentIdSet.value.has(s.id))
@@ -1211,6 +1300,16 @@ function handleWSMessage(msg: { type?: string; event_type?: string; event?: stri
     const plan = getMonitorRefreshPlan('drill-event')
     if (plan.detail) scheduleInstanceDetailRefresh()
     if (plan.logs) refreshLogs()
+    return
+  }
+
+  // 广播事件：其他指挥员发布/关闭广播时同步控制台状态
+  if (event === 'broadcast_update') {
+    const enabled = Boolean(payload.enabled)
+    const content = String(payload.content ?? '')
+    instance.value = instance.value
+      ? { ...instance.value, broadcast_enabled: enabled, broadcast_content: content }
+      : instance.value
     return
   }
 
@@ -1772,10 +1871,11 @@ onUnmounted(() => {
     .header-content {
       display: grid;
       grid-template-columns: minmax(0, 1.1fr) auto;
-      grid-template-rows: auto auto;
+      grid-template-rows: auto auto auto;
       grid-template-areas:
         "title-row    control-buttons"
-        "metric-strip progress-wrap";
+        "metric-strip progress-wrap"
+        "broadcast-bar broadcast-bar";
       align-items: center;
       gap: $spacing-base 0;
       column-gap: $spacing-lg;
@@ -2109,6 +2209,70 @@ onUnmounted(() => {
             strong { color: $color-error; }
             .metric-label { color: $color-error; }
           }
+        }
+      }
+
+      // ─── 大屏广播：一条横贯头部的播报控制条 ───
+      .broadcast-bar {
+        grid-area: broadcast-bar;
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 4px;
+        padding: 8px 14px;
+        border: 1px solid rgba(9, 109, 217, 0.16);
+        border-radius: 10px;
+        background: linear-gradient(90deg, rgba(9, 109, 217, 0.05), rgba(85, 195, 211, 0.03) 60%, transparent);
+
+        .broadcast-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          flex: 0 0 auto;
+          color: $text-secondary;
+          font-size: 13px;
+          font-weight: $font-weight-semibold;
+          letter-spacing: 1px;
+        }
+
+        .broadcast-led {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: $text-tertiary;
+          transition: background 0.25s ease, box-shadow 0.25s ease;
+
+          &.is-on {
+            background: #13c2c2;
+            box-shadow: 0 0 8px rgba(19, 194, 194, 0.75);
+          }
+        }
+
+        .broadcast-input {
+          flex: 1 1 auto;
+          min-width: 0;
+        }
+
+        .broadcast-count {
+          color: $text-tertiary;
+          font-size: 12px;
+          font-family: $font-family-mono;
+        }
+
+        .broadcast-switch {
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          flex: 0 0 auto;
+        }
+
+        .broadcast-switch-text {
+          color: $text-secondary;
+          font-size: 12px;
+        }
+
+        .broadcast-publish {
+          flex: 0 0 auto;
         }
       }
 
@@ -2870,7 +3034,8 @@ onUnmounted(() => {
           "title-row"
           "control-buttons"
           "metric-strip"
-          "progress-wrap";
+          "progress-wrap"
+          "broadcast-bar";
 
         .control-buttons {
           justify-content: flex-start;
@@ -2887,6 +3052,15 @@ onUnmounted(() => {
 
         .progress-wrap {
           padding-left: 0;
+        }
+
+        .broadcast-bar {
+          flex-wrap: wrap;
+
+          .broadcast-input {
+            flex: 1 1 100%;
+            order: 2;
+          }
         }
       }
     }

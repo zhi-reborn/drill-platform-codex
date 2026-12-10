@@ -44,6 +44,8 @@ export interface DrillInstance {
   template_name?: string
   completed_steps?: number
   total_steps?: number
+  broadcast_enabled?: boolean
+  broadcast_content?: string
 }
 
 export function getCompletedSteps(steps: StepInstance[]): number {

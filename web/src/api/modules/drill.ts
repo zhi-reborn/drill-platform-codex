@@ -168,4 +168,13 @@ export const drillApi = {
       actionId: `drill:${drillId}:update-start-time`,
     })
   },
+
+  updateBroadcast: (drillId: number, data: { enabled: boolean; content: string }): Promise<MutationResult<void>> => {
+    return mutationRequest<void>({
+      url: `/v1/drills/${drillId}/broadcast`,
+      method: 'PUT',
+      data,
+      actionId: `drill:${drillId}:broadcast`,
+    })
+  },
 }

@@ -162,6 +162,7 @@
               :completed-steps="overallStepProgress.completed"
               :total-steps="overallStepProgress.total"
               :running-steps="runningNodeSteps"
+              :broadcast="broadcastState"
             />
           </section>
 
@@ -366,6 +367,25 @@ const overallStepProgress = computed(() => {
     total: leafSteps.length,
   }
 })
+// 全部阶段任务完成：以整体进度（叶子步骤）口径为准，与跑道"整体进度"数字同源。
+const drillAllDone = computed(() => (
+  overallStepProgress.value.total > 0 && overallStepProgress.value.completed >= overallStepProgress.value.total
+))
+
+// 大屏广播：控制台实时开关与编辑，不绑定演练阶段。
+const broadcastState = computed(() => ({
+  enabled: Boolean(instance.value?.broadcast_enabled),
+  content: instance.value?.broadcast_content ?? '',
+}))
+
+function applyBroadcastState(enabled: boolean, content: string) {
+  if (!instance.value) return
+  instance.value = {
+    ...instance.value,
+    broadcast_enabled: Boolean(enabled),
+    broadcast_content: content ?? '',
+  }
+}
 
 function selectPhase(index: number) {
   selectedPhaseIdx.value = index
@@ -1276,6 +1296,11 @@ function handleWSMessage(msg: any) {
   }
 
   if (event === 'timeout_warning') return
+
+  // 广播事件：控制台开关/编辑后实时同步大屏横幅，无需等待接口刷新
+  if (event === 'broadcast_update') {
+    applyBroadcastState(Boolean(payload.enabled), String(payload.content ?? ''))
+  }
 }
 
 // 增量更新本地步骤数据，全量刷新会随后校准父级和阶段状态

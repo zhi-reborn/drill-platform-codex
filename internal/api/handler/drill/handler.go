@@ -361,6 +361,34 @@ func (h *Handler) UpdateStepInfo(c *gin.Context) {
 	h.submitStepCommand(c, "update_step_info", req.StepID, payload)
 }
 
+// UpdateBroadcast 更新大屏广播开关与内容
+func (h *Handler) UpdateBroadcast(c *gin.Context) {
+	drillID, err := strconv.ParseUint(c.Param("id"), 10, 64)
+	if err != nil {
+		response.BadRequest(c, "无效的演练 ID")
+		return
+	}
+
+	var req struct {
+		Enabled bool   `json:"enabled"`
+		Content string `json:"content"`
+	}
+	if err := c.ShouldBindJSON(&req); err != nil {
+		response.BadRequest(c, "参数错误："+err.Error())
+		return
+	}
+
+	if err := h.drillService.UpdateBroadcast(drillID, req.Enabled, req.Content, middleware.GetUserID(c)); err != nil {
+		response.BadRequest(c, err.Error())
+		return
+	}
+
+	response.Success(c, gin.H{
+		"enabled": req.Enabled,
+		"content": req.Content,
+	})
+}
+
 // UpdateStartTime 更新演练开始时间（用于手动调整总耗时）
 func (h *Handler) UpdateStartTime(c *gin.Context) {
 	drillIDStr := c.Param("id")

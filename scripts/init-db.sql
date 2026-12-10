@@ -103,6 +103,8 @@ CREATE TABLE `drill_instance` (
     `planned_start` DATETIME DEFAULT NULL COMMENT '计划开始时间',
     `current_task_id` BIGINT UNSIGNED DEFAULT NULL COMMENT '当前激活步骤 ID',
     `progress_pct` INT NOT NULL DEFAULT 0 COMMENT '进度百分比 (0-100)',
+    `broadcast_enabled` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '大屏广播开关',
+    `broadcast_content` VARCHAR(512) NOT NULL DEFAULT '' COMMENT '大屏广播内容',
     `created_by` BIGINT UNSIGNED NOT NULL COMMENT '创建人 ID',
     `created_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     `updated_at` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,

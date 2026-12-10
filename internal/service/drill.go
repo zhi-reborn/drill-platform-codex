@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log"
 	"strconv"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"drill-platform/internal/domain/dto"
 	"drill-platform/internal/domain/entity"
@@ -1157,4 +1159,37 @@ func (s *DrillService) UpdateStartTime(id uint64, startTime string) error {
 	}
 	
 	return s.drillRepo.UpdateStartTime(id, parsedTime)
+}
+
+// UpdateBroadcast 更新大屏广播：控制台实时开关与编辑播报内容，并通过 WS 推送给大屏
+func (s *DrillService) UpdateBroadcast(id uint64, enabled bool, content string, operatorID uint64) error {
+	if _, err := s.drillRepo.FindByID(id); err != nil {
+		return errors.New("演练不存在")
+	}
+
+	content = strings.TrimSpace(content)
+	if enabled && content == "" {
+		return errors.New("请输入广播内容")
+	}
+	if utf8.RuneCountInString(content) > 120 {
+		return errors.New("广播内容不能超过 120 字")
+	}
+
+	if err := s.drillRepo.UpdateBroadcast(id, enabled, content); err != nil {
+		return err
+	}
+
+	if s.wsManager != nil {
+		operator := ""
+		if user, err := s.userRepo.FindByID(operatorID); err == nil && user != nil {
+			operator = user.RealName
+		}
+		s.wsManager.SendBroadcastUpdate(uint(id), websocket.BroadcastPayload{
+			DrillID:  uint(id),
+			Enabled:  enabled,
+			Content:  content,
+			Operator: operator,
+		})
+	}
+	return nil
 }

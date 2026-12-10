@@ -67,6 +67,14 @@ func (r *DrillRepo) UpdateStartTime(id uint64, startTime time.Time) error {
 	return DB.Model(&entity.DrillInstance{}).Where("id = ?", id).Update("start_time", startTime).Error
 }
 
+// UpdateBroadcast 更新大屏广播开关与内容
+func (r *DrillRepo) UpdateBroadcast(id uint64, enabled bool, content string) error {
+	return DB.Model(&entity.DrillInstance{}).Where("id = ?", id).Updates(map[string]any{
+		"broadcast_enabled": enabled,
+		"broadcast_content": content,
+	}).Error
+}
+
 // TransitionStatus performs a conditional status update: the row is updated
 // only if its current status is in from. Returns true when the row was
 // updated, false when the status did not match (idempotent or invalid).

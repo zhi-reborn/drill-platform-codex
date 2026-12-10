@@ -1,16 +1,16 @@
 <template>
-  <div ref="rootRef" class="screen4-runway" :class="{ 'is-complete': phaseComplete, 'is-motion-paused': motionPaused }">
+  <div ref="rootRef" class="screen4-runway" :class="{ 'is-complete': phaseComplete, 'is-broadcast': broadcastActive, 'is-motion-paused': motionPaused }">
     <div class="runway-ambient" aria-hidden="true"></div>
     <div ref="scanlineRef" class="runway-scanline" aria-hidden="true"></div>
 
-    <div class="runway-legend" aria-label="跑道状态图例">
+    <div v-show="!broadcastActive" class="runway-legend" aria-label="跑道状态图例">
       <span class="legend-kicker" aria-hidden="true">状态</span>
       <span class="legend-item is-done"><i></i>已完成</span>
       <span class="legend-item is-running"><i></i>进行中</span>
       <span class="legend-item is-pending"><i></i>待执行</span>
     </div>
 
-    <div class="deck-cell deck-summary runway-summary" :aria-label="`整体进度，${completedSteps}/${totalSteps} 步骤`">
+    <div v-show="!broadcastActive" class="deck-cell deck-summary runway-summary" :aria-label="`整体进度，${completedSteps}/${totalSteps} 步骤`">
       <span class="summary-kicker">
         <i></i>
         <span>整体进度</span>
@@ -19,6 +19,18 @@
         <strong>{{ completedSteps }}</strong>
         <span>/ {{ totalSteps }} 步骤</span>
       </span>
+    </div>
+
+    <div v-if="broadcastActive" class="runway-broadcast" role="status" :aria-label="`大屏广播：${broadcastText}`">
+      <span class="broadcast-chip">
+        <i class="broadcast-led" aria-hidden="true"></i>
+        广播
+      </span>
+      <div class="broadcast-viewport">
+        <div ref="broadcastTrackRef" class="broadcast-track" :style="broadcastTrackStyle">
+          <span class="broadcast-text">{{ broadcastText }}</span>
+        </div>
+      </div>
     </div>
 
     <svg
@@ -345,6 +357,8 @@ const props = defineProps<{
   runningSteps?: Screen4RunwayStep[]
   // 任务卡飞抵终点百分环旁的停靠展示时长（毫秒）；结束后俯冲入环并推进完成数
   flyerParkMs?: number
+  // 大屏广播：控制台实时开关与编辑播报内容
+  broadcast?: { enabled?: boolean; content?: string }
 }>()
 
 const rootRef = ref<HTMLElement | null>(null)
@@ -551,6 +565,28 @@ const allTasksCompleted = computed(() => {
   if (runningSteps.value.length > 0) return true
   return props.nodes.some(isScreen4RunwayNodeCompleted)
 })
+
+// ===== 大屏广播：控制台实时开关与编辑，不绑定演练阶段 =====
+
+const broadcastText = computed(() => (props.broadcast?.content ?? '').trim())
+const broadcastActive = computed(() => Boolean(props.broadcast?.enabled && broadcastText.value))
+
+// 滚动速度恒定（约 70px/s）：文本在视口左侧整体可见（起始留白 36px，与 CSS keyframes 一致），
+// 向右滑出视口后停留片刻再循环；周期按"视口宽 - 起始留白"的行程换算，并预留 10% 停顿帧。
+const broadcastTrackRef = ref<HTMLElement | null>(null)
+const broadcastDuration = ref(30)
+const broadcastTrackStyle = computed(() => ({ animationDuration: `${broadcastDuration.value}s` }))
+
+watch([broadcastActive, broadcastText], async ([active]) => {
+  if (!active) return
+  await nextTick()
+  const track = broadcastTrackRef.value
+  const viewportWidth = track?.parentElement?.clientWidth ?? 0
+  if (viewportWidth > 36) {
+    const crossing = (viewportWidth - 36) / 70
+    broadcastDuration.value = Math.max(12, Math.round(crossing / 0.9))
+  }
+}, { immediate: true })
 
 const tickerStatusLabels: Record<string, string> = {
   done: '已完成',
@@ -783,23 +819,31 @@ function triggerRunwayAbsorption(root: HTMLElement, x: number, y: number) {
 // 表现为持续"抖动/微振"（内网普通机明显，高分屏开发机被 GPU 合成与 DPR 掩盖）。
 // 改由 rAF 驱动：1. 位移按设备像素取整——位图逐帧内容一致、仅整数平移，从根上消除微振；
 // 2. 位置是绝对时间的纯函数——丢帧只表现为"慢半拍"，不会忽快忽慢；
-// 3. 只写 transform（层保持缓存位图、不触发布局），宽度读取在无布局失效时零回流。
+// 3. 只写 transform（层保持缓存位图、不触发布局），宽度仅在尺寸变化时测量，驱动环路零布局读取。
 const scanlineRef = ref<HTMLElement | null>(null)
 const SCANLINE_PERIOD_MS = 16000
 const SCANLINE_DELAY_MS = 1100
 let scanlineEpoch = 0
 let scanlineRafId = 0
+let scanlineBeamWidth = 0
+let scanlineTravel = 0
+let scanlineResizeObserver: ResizeObserver | null = null
+
+function measureScanline() {
+  const beam = scanlineRef.value
+  const panel = rootRef.value
+  if (!beam || !panel) return
+  scanlineBeamWidth = beam.offsetWidth
+  scanlineTravel = panel.clientWidth + scanlineBeamWidth
+}
 
 function driveScanline(now: number) {
   const beam = scanlineRef.value
-  const panel = rootRef.value
-  if (beam && panel) {
+  if (beam && scanlineTravel > 0) {
     const elapsed = now - scanlineEpoch
     if (elapsed >= 0) {
-      const beamWidth = beam.offsetWidth
-      const travel = panel.clientWidth + beamWidth
       const progress = (elapsed % SCANLINE_PERIOD_MS) / SCANLINE_PERIOD_MS
-      const rawX = progress * travel - beamWidth
+      const rawX = progress * scanlineTravel - scanlineBeamWidth
       const dpr = window.devicePixelRatio || 1
       const snappedX = Math.round(rawX * dpr) / dpr
       beam.style.transform = `translateX(${snappedX}px)`
@@ -810,13 +854,22 @@ function driveScanline(now: number) {
 
 onMounted(() => {
   if (prefersReducedMotion()) return
+  measureScanline()
+  if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
+    scanlineResizeObserver = new ResizeObserver(measureScanline)
+    scanlineResizeObserver.observe(rootRef.value)
+  }
   scanlineRafId = requestAnimationFrame(now => {
     scanlineEpoch = now + SCANLINE_DELAY_MS
     driveScanline(now)
   })
 })
 
-onUnmounted(() => cancelAnimationFrame(scanlineRafId))
+onUnmounted(() => {
+  cancelAnimationFrame(scanlineRafId)
+  scanlineResizeObserver?.disconnect()
+  scanlineResizeObserver = null
+})
 
 defineExpose({ playTaskCompletions })
 
@@ -958,13 +1011,13 @@ onUnmounted(() => {
   padding: 0 20px 0 17px;
   border: 1px solid rgba(65, 188, 238, 0.26);
   border-radius: 10px;
-  background: linear-gradient(105deg, rgba(4, 26, 45, 0.85), rgba(6, 34, 52, 0.58));
+  // 无 GPU 流畅性约定：不用 backdrop-filter——毛玻璃下方只要有运动内容（扫描线/呼吸/跑马灯），
+  // 软件渲染就得逐帧重算背景模糊；改为高不透明度渐变底，保留玻璃铭牌的层次与可读性。
+  background: linear-gradient(105deg, rgba(4, 26, 45, 0.94), rgba(6, 34, 52, 0.78));
   box-shadow:
     inset 0 1px 0 rgba(140, 224, 255, 0.12),
     inset 0 0 18px rgba(38, 196, 242, 0.05),
     0 10px 26px rgba(0, 7, 18, 0.38);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
   animation: legend-arrive .55s cubic-bezier(.2, .8, .25, 1) both;
 
   // 左缘能量栏：青→绿渐变锚定"状态"语义。
@@ -1039,10 +1092,8 @@ onUnmounted(() => {
   padding: 0 12px;
   border: 1px solid rgba(67, 212, 255, 0.26);
   border-radius: 8px;
-  background: linear-gradient(110deg, rgba(4, 37, 61, 0.92), rgba(3, 26, 47, 0.66));
+  background: linear-gradient(110deg, rgba(4, 37, 61, 0.96), rgba(3, 26, 47, 0.82));
   box-shadow: inset 3px 0 0 rgba(48, 221, 178, 0.7), inset 0 0 18px rgba(38, 196, 242, 0.05), 0 10px 30px rgba(0, 7, 18, 0.3);
-  -webkit-backdrop-filter: blur(4px);
-  backdrop-filter: blur(4px);
 }
 
 .deck-summary {
@@ -1549,6 +1600,133 @@ onUnmounted(() => {
       transform: rotate(-45deg) translateY(-.5px);
     }
   }
+}
+
+// ===== 大屏广播：滚动播报横幅 =====
+// 复用顶部 HUD 铭牌的玻璃质感与同线同高，替换"状态图例 / 整体进度"双锚点；
+// 左侧固定"广播"铭牌，右侧播报文本自右缘入场、循环滚动，两端用遮罩羽化入画/出画。
+.runway-broadcast {
+  position: absolute;
+  z-index: 4;
+  top: 12px;
+  right: 12px;
+  left: 12px;
+  height: 38px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px 0 12px;
+  border: 1px solid rgba(66, 205, 240, .32);
+  border-radius: 10px;
+  background:
+    linear-gradient(105deg, rgba(4, 26, 43, .92), rgba(6, 38, 58, .7)),
+    radial-gradient(ellipse at 0% 50%, rgba(56, 200, 231, .14), transparent 62%);
+  box-shadow:
+    inset 0 1px 0 rgba(190, 245, 255, .12),
+    inset 0 0 18px rgba(56, 200, 231, .08),
+    0 10px 26px rgba(0, 7, 18, .38);
+  animation: legend-arrive .6s cubic-bezier(.2, .8, .25, 1) both;
+
+  // 左侧能量条：与"广播"铭牌同色，点明信息属性。
+  &::before {
+    content: '';
+    position: absolute;
+    top: 10px;
+    bottom: 10px;
+    left: 0;
+    width: 3px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, #7ceaff, #38c8e7);
+    box-shadow: 0 0 10px rgba(124, 234, 255, .5);
+  }
+}
+
+.broadcast-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: 0 0 auto;
+  padding: 4px 12px 4px 10px;
+  border: 1px solid rgba(124, 234, 255, .38);
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(16, 74, 104, .5), rgba(5, 36, 56, .55));
+  color: #bdf4ff;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: .28em;
+  line-height: 1;
+  text-shadow: 0 0 8px rgba(124, 234, 255, .35);
+}
+
+.broadcast-led {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #7ceaff;
+  box-shadow: 0 0 8px rgba(124, 234, 255, .9);
+  animation: broadcast-led-pulse 2s ease-in-out infinite;
+}
+
+.broadcast-viewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+
+// 单份文本：起点停在视口左侧留白处（36px，整条播报完整可见，不从画外切入），
+// 向右滑出（100cqw = 视口宽）后停留 10% 周期再循环；左端不再羽化入场，右端遮罩羽化出场。
+.broadcast-track {
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  white-space: nowrap;
+  will-change: transform;
+  animation: broadcast-scroll 30s linear infinite;
+}
+
+.broadcast-text {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  color: #e9fcff;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: .12em;
+  line-height: 1;
+  text-shadow:
+    0 0 12px rgba(124, 234, 255, .38),
+    0 0 2px rgba(255, 255, 255, .45);
+
+  // 消息起始的菱形标记随文本滚动，点明"一条完整播报"的边界。
+  &::before {
+    content: '◆';
+    flex: 0 0 auto;
+    color: #7ceaff;
+    font-size: 9px;
+    line-height: 1;
+    text-shadow: 0 0 8px rgba(124, 234, 255, .9);
+    transform: translateY(-.5px);
+  }
+}
+
+@keyframes broadcast-scroll {
+  // 起点整条文本即完整可见，仅以极短淡入替代"从画外滑入"，随后向右滑出。
+  0% {
+    transform: translateX(36px);
+    opacity: 0;
+  }
+  4% { opacity: 1; }
+  90%,
+  100% { transform: translateX(100cqw); }
+}
+
+@keyframes broadcast-led-pulse {
+  0%, 100% { opacity: .45; }
+  50% { opacity: 1; }
 }
 
 .runway-svg {
@@ -2313,8 +2491,16 @@ onUnmounted(() => {
   .baton-beam,
   .turn-guide,
   .turn-chevron,
-  .turn-core-glow {
+  .turn-core-glow,
+  .runway-broadcast,
+  .broadcast-track,
+  .broadcast-led {
     animation: none !important;
+  }
+
+  // 弱动效下静态展示，起点落在左侧羽化区之外，避免文字被遮罩削淡。
+  .broadcast-track {
+    transform: translateX(36px);
   }
 }
 

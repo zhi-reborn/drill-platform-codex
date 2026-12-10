@@ -66,6 +66,10 @@ func (m *Manager) SendControlEvent(drillID uint, payload ControlPayload) {
 	m.publishOrDeliver(eventType, drillID, 0, payload)
 }
 
+func (m *Manager) SendBroadcastUpdate(drillID uint, payload BroadcastPayload) {
+	m.publishOrDeliver(EventBroadcastUpdate, drillID, 0, payload)
+}
+
 func (m *Manager) SendTaskUpdate(userID uint, payload TaskAssignPayload) {
 	m.publishOrDeliver(EventInfo, 0, userID, payload)
 }
