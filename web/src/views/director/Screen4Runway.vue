@@ -1670,33 +1670,33 @@ onUnmounted(() => {
   animation: broadcast-scroll 30s linear infinite;
 }
 
-// 重要播报配色：琥珀金渐变文字 + 暖色辉光，在青绿主色的大屏中以色相区隔突出"需要注意"的语义。
+// 重要播报配色：暖白热核 + 琥珀辉光的"熔金"层次——字形用高亮暖白保证最大对比与锐利度，
+// 光晕用琥珀/橙金渲染警示氛围；辉光全部由 text-shadow 承担（不用 filter / 渐变裁剪），
+// 避免合成层重采样导致滚动时文字发虚。
 .broadcast-text {
   display: inline-flex;
   align-items: center;
   gap: 12px;
   flex: 0 0 auto;
-  color: #ffd273;
+  color: #fff6df;
   font-size: 18px;
   font-weight: 700;
   letter-spacing: .12em;
   line-height: 1;
-  background: linear-gradient(100deg, #fff3cf 0%, #ffd273 42%, #ffb539 100%);
-  background-clip: text;
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  filter: drop-shadow(0 0 1px rgba(255, 244, 214, .6)) drop-shadow(0 0 10px rgba(255, 176, 32, .45));
+  text-shadow:
+    0 0 1px rgba(255, 255, 255, .9),
+    0 0 8px rgba(255, 200, 84, .6),
+    0 0 20px rgba(255, 150, 24, .38),
+    0 0 36px rgba(255, 110, 0, .2);
   animation: broadcast-glow-breathe 2.6s ease-in-out infinite;
 
   // 消息起始的菱形标记随文本滚动，点明"一条完整播报"的边界。
   &::before {
     content: '◆';
     flex: 0 0 auto;
-    color: #ffd273;
+    color: #ffd873;
     font-size: 9px;
     line-height: 1;
-    // 背景裁剪文字会使继承的填充透明，此处显式恢复菱形填充并加暖色辉光。
-    -webkit-text-fill-color: #ffd273;
     text-shadow: 0 0 8px rgba(255, 190, 80, .9);
     transform: translateY(-.5px);
   }
@@ -1713,14 +1713,22 @@ onUnmounted(() => {
   100% { transform: translateX(100cqw); }
 }
 
-// 播报辉光呼吸：吸引注意又不刺眼（弱动效与后台暂停时自动停用）。
+// 播报辉光呼吸：仅动画 text-shadow（触发重绘重栅格化，文字任何帧都保持锐利）。
 @keyframes broadcast-glow-breathe {
   0%,
   100% {
-    filter: drop-shadow(0 0 1px rgba(255, 244, 214, .6)) drop-shadow(0 0 10px rgba(255, 176, 32, .45));
+    text-shadow:
+      0 0 1px rgba(255, 255, 255, .9),
+      0 0 8px rgba(255, 200, 84, .6),
+      0 0 20px rgba(255, 150, 24, .38),
+      0 0 36px rgba(255, 110, 0, .2);
   }
   50% {
-    filter: drop-shadow(0 0 1px rgba(255, 248, 226, .85)) drop-shadow(0 0 18px rgba(255, 176, 32, .75));
+    text-shadow:
+      0 0 1px rgba(255, 255, 255, 1),
+      0 0 12px rgba(255, 206, 96, .85),
+      0 0 26px rgba(255, 160, 32, .55),
+      0 0 44px rgba(255, 120, 8, .32);
   }
 }
 
