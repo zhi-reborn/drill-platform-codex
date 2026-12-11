@@ -3,33 +3,31 @@
     <div class="runway-ambient" aria-hidden="true"></div>
     <div ref="scanlineRef" class="runway-scanline" aria-hidden="true"></div>
 
-    <div v-show="!broadcastActive" class="runway-legend" aria-label="跑道状态图例">
-      <span class="legend-kicker" aria-hidden="true">状态</span>
-      <span class="legend-item is-done"><i></i>已完成</span>
-      <span class="legend-item is-running"><i></i>进行中</span>
-      <span class="legend-item is-pending"><i></i>待执行</span>
-    </div>
+    <div class="runway-topbar">
+      <div class="runway-legend" aria-label="跑道状态图例">
+        <span class="legend-kicker" aria-hidden="true">状态</span>
+        <span class="legend-item is-done"><i></i>已完成</span>
+        <span class="legend-item is-running"><i></i>进行中</span>
+        <span class="legend-item is-pending"><i></i>待执行</span>
+      </div>
 
-    <div v-show="!broadcastActive" class="deck-cell deck-summary runway-summary" :aria-label="`整体进度，${completedSteps}/${totalSteps} 步骤`">
-      <span class="summary-kicker">
-        <i></i>
-        <span>整体进度</span>
-      </span>
-      <span class="summary-progress">
-        <strong>{{ completedSteps }}</strong>
-        <span>/ {{ totalSteps }} 步骤</span>
-      </span>
-    </div>
-
-    <div v-if="broadcastActive" class="runway-broadcast" role="status" :aria-label="`大屏广播：${broadcastText}`">
-      <span class="broadcast-chip">
-        <i class="broadcast-led" aria-hidden="true"></i>
-        广播
-      </span>
-      <div class="broadcast-viewport">
-        <div ref="broadcastTrackRef" class="broadcast-track" :style="broadcastTrackStyle">
-          <span class="broadcast-text">{{ broadcastText }}</span>
+      <div v-if="broadcastActive" class="runway-broadcast" role="status" :aria-label="`大屏广播：${broadcastText}`">
+        <div class="broadcast-viewport">
+          <div ref="broadcastTrackRef" class="broadcast-track" :style="broadcastTrackStyle">
+            <span class="broadcast-text">{{ broadcastText }}</span>
+          </div>
         </div>
+      </div>
+
+      <div class="deck-cell deck-summary runway-summary" :aria-label="`整体进度，${completedSteps}/${totalSteps} 步骤`">
+        <span class="summary-kicker">
+          <i></i>
+          <span>整体进度</span>
+        </span>
+        <span class="summary-progress">
+          <strong>{{ completedSteps }}</strong>
+          <span>/ {{ totalSteps }} 步骤</span>
+        </span>
       </div>
     </div>
 
@@ -997,12 +995,23 @@ onUnmounted(() => {
 }
 
 // 状态图例：左上角 HUD 状态铭牌，与底部信息栏同一套玻璃质感。
-// 与右上整体进度同 top、同高，构成严格同一水平线上的镜像双锚点。
-.runway-legend {
+// 顶部三铭牌同线同高：状态图例居左、广播播报居中、整体进度居右。
+.runway-topbar {
   position: absolute;
   z-index: 4;
   top: 12px;
+  right: 12px;
   left: 12px;
+  display: grid;
+  // 1fr auto 1fr：左右两翼等宽，播报铭牌严格居中，且与两侧铭牌互不遮挡。
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 12px;
+}
+
+.runway-legend {
+  position: relative;
+  justify-self: start;
   box-sizing: border-box;
   height: 38px;
   display: flex;
@@ -1101,15 +1110,13 @@ onUnmounted(() => {
   gap: 8px;
 }
 
-// 整体进度独立悬浮在右上角：与左侧状态铭牌同线同高，左缘/右缘能量条镜像呼应。
+// 整体进度居右：与图例/广播同线同高，右缘能量条与图例左栏镜像呼应。
 .runway-summary {
-  position: absolute;
-  z-index: 4;
-  top: 12px;
-  right: 12px;
+  position: relative;
+  grid-column: 3;
+  justify-self: end;
   box-sizing: border-box;
   width: fit-content;
-  max-width: calc(100% - 430px);
   height: 38px;
   justify-content: flex-start;
   border-color: rgba(65, 188, 238, 0.26);
@@ -1602,69 +1609,45 @@ onUnmounted(() => {
   }
 }
 
-// ===== 大屏广播：滚动播报横幅 =====
-// 复用顶部 HUD 铭牌的玻璃质感与同线同高，替换"状态图例 / 整体进度"双锚点；
-// 左侧固定"广播"铭牌，右侧播报文本自右缘入场、循环滚动，两端用遮罩羽化入画/出画。
+// ===== 大屏广播：居中滚动播报铭牌 =====
+// 与状态图例、整体进度同线同高，三者常驻同排；播报铭牌收窄居中，不再铺满整行，
+// 左右缘对称能量条呼应两侧铭牌；文本带 ◆ 引导符，整条可见后向右滑出循环。
 .runway-broadcast {
-  position: absolute;
-  z-index: 4;
-  top: 12px;
-  right: 12px;
-  left: 12px;
+  position: relative;
+  grid-column: 2;
+  box-sizing: border-box;
+  width: clamp(320px, 34vw, 560px);
+  min-width: 0;
   height: 38px;
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 0 14px 0 12px;
-  border: 1px solid rgba(66, 205, 240, .32);
+  padding: 0 16px;
+  border: 1px solid rgba(255, 190, 96, .38);
   border-radius: 10px;
   background:
-    linear-gradient(105deg, rgba(4, 26, 43, .92), rgba(6, 38, 58, .7)),
-    radial-gradient(ellipse at 0% 50%, rgba(56, 200, 231, .14), transparent 62%);
+    linear-gradient(105deg, rgba(8, 30, 46, .92), rgba(24, 36, 48, .7)),
+    radial-gradient(ellipse at 50% 0%, rgba(255, 176, 64, .14), transparent 68%);
   box-shadow:
     inset 0 1px 0 rgba(190, 245, 255, .12),
     inset 0 0 18px rgba(56, 200, 231, .08),
     0 10px 26px rgba(0, 7, 18, .38);
   animation: legend-arrive .6s cubic-bezier(.2, .8, .25, 1) both;
 
-  // 左侧能量条：与"广播"铭牌同色，点明信息属性。
-  &::before {
+  // 左右对称琥珀能量条：与文字同色系，标明"优先级播报"通道。
+  &::before,
+  &::after {
     content: '';
     position: absolute;
     top: 10px;
     bottom: 10px;
-    left: 0;
     width: 3px;
     border-radius: 999px;
-    background: linear-gradient(180deg, #7ceaff, #38c8e7);
-    box-shadow: 0 0 10px rgba(124, 234, 255, .5);
+    background: linear-gradient(180deg, #ffe9ad, #ff9f1a);
+    box-shadow: 0 0 10px rgba(255, 176, 32, .55);
   }
-}
 
-.broadcast-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  flex: 0 0 auto;
-  padding: 4px 12px 4px 10px;
-  border: 1px solid rgba(124, 234, 255, .38);
-  border-radius: 999px;
-  background: linear-gradient(180deg, rgba(16, 74, 104, .5), rgba(5, 36, 56, .55));
-  color: #bdf4ff;
-  font-size: 13px;
-  font-weight: 700;
-  letter-spacing: .28em;
-  line-height: 1;
-  text-shadow: 0 0 8px rgba(124, 234, 255, .35);
-}
-
-.broadcast-led {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: #7ceaff;
-  box-shadow: 0 0 8px rgba(124, 234, 255, .9);
-  animation: broadcast-led-pulse 2s ease-in-out infinite;
+  &::before { left: 0; }
+  &::after { right: 0; }
 }
 
 .broadcast-viewport {
@@ -1687,28 +1670,34 @@ onUnmounted(() => {
   animation: broadcast-scroll 30s linear infinite;
 }
 
+// 重要播报配色：琥珀金渐变文字 + 暖色辉光，在青绿主色的大屏中以色相区隔突出"需要注意"的语义。
 .broadcast-text {
   display: inline-flex;
   align-items: center;
   gap: 12px;
   flex: 0 0 auto;
-  color: #e9fcff;
+  color: #ffd273;
   font-size: 18px;
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: .12em;
   line-height: 1;
-  text-shadow:
-    0 0 12px rgba(124, 234, 255, .38),
-    0 0 2px rgba(255, 255, 255, .45);
+  background: linear-gradient(100deg, #fff3cf 0%, #ffd273 42%, #ffb539 100%);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  filter: drop-shadow(0 0 1px rgba(255, 244, 214, .6)) drop-shadow(0 0 10px rgba(255, 176, 32, .45));
+  animation: broadcast-glow-breathe 2.6s ease-in-out infinite;
 
   // 消息起始的菱形标记随文本滚动，点明"一条完整播报"的边界。
   &::before {
     content: '◆';
     flex: 0 0 auto;
-    color: #7ceaff;
+    color: #ffd273;
     font-size: 9px;
     line-height: 1;
-    text-shadow: 0 0 8px rgba(124, 234, 255, .9);
+    // 背景裁剪文字会使继承的填充透明，此处显式恢复菱形填充并加暖色辉光。
+    -webkit-text-fill-color: #ffd273;
+    text-shadow: 0 0 8px rgba(255, 190, 80, .9);
     transform: translateY(-.5px);
   }
 }
@@ -1724,9 +1713,15 @@ onUnmounted(() => {
   100% { transform: translateX(100cqw); }
 }
 
-@keyframes broadcast-led-pulse {
-  0%, 100% { opacity: .45; }
-  50% { opacity: 1; }
+// 播报辉光呼吸：吸引注意又不刺眼（弱动效与后台暂停时自动停用）。
+@keyframes broadcast-glow-breathe {
+  0%,
+  100% {
+    filter: drop-shadow(0 0 1px rgba(255, 244, 214, .6)) drop-shadow(0 0 10px rgba(255, 176, 32, .45));
+  }
+  50% {
+    filter: drop-shadow(0 0 1px rgba(255, 248, 226, .85)) drop-shadow(0 0 18px rgba(255, 176, 32, .75));
+  }
 }
 
 .runway-svg {
@@ -2494,7 +2489,7 @@ onUnmounted(() => {
   .turn-core-glow,
   .runway-broadcast,
   .broadcast-track,
-  .broadcast-led {
+  .broadcast-text {
     animation: none !important;
   }
 
