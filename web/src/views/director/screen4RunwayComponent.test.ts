@@ -90,7 +90,11 @@ describe('screen4 runway component', () => {
     expect(source).toContain('getScreen4RunwayCompletedPathEnd')
     expect(source).toContain('isScreen4RunwayNodeCompleted')
     expect(styles).toContain('.runway-complete-flow')
-    expect(styles).toMatch(/\.runway-complete-path\s*\{[^}]*stroke-width: 15;[^}]*drop-shadow\(0 0 7px rgba\(29, 236, 147, \.58\)\)/s)
+    expect(styles).toMatch(/\.runway-complete-path\s*\{[^}]*stroke-width: 15;/s)
+    // 辉光烘焙为双层宽描边（替代逐帧重算的 drop-shadow），并随主路径一起 FLIP 描入。
+    expect(styles).toMatch(/\.runway-complete-glow\s*\{[^}]*stroke: #1dec93;[^}]*transition: stroke-dashoffset \.75s/s)
+    expect(template).toContain('class="runway-complete-glow is-outer"')
+    expect(source).toContain("querySelectorAll<SVGPathElement>('.runway-complete-glow')")
     expect(styles).toMatch(/\.runway-complete-core\s*\{[^}]*stroke: #42f0a4;/s)
     expect(styles).toMatch(/\.runway-complete-flow\s*\{[^}]*stroke: #42f0a4;/s)
     expect(styles).toContain('@keyframes completed-energy-flow')
@@ -152,23 +156,102 @@ describe('screen4 runway component', () => {
     expect(styles).toMatch(/\.runway-progress-head\s*\{[^}]*will-change: transform, opacity;/s)
     expect(styles).toMatch(/\.milestone-scan\s*\{[^}]*will-change: transform;/s)
     expect(extractCssBlock(styles, '@media (max-width: 1280px)')).not.toContain('animation: none !important')
-    // 扫描线软件渲染（无 GPU）约定：整设备像素步进驱动替代 CSS animation（防亚像素微振）、
-    // 渐变辉光替代 box-shadow 模糊、独立合成层、10% 层面积硬上限。
+    // 扫描线软件渲染（无 GPU）约定：CSS transform 动画交由合成线程推进（主线程卡顿不丢拍）、
+    // steps(N) 整设备像素步进防亚像素微振、渐变辉光替代 box-shadow 模糊、独立合成层、10% 层面积硬上限。
     expect(template).toContain('class="runway-scanline"')
     expect(template).toContain('ref="scanlineRef"')
     expect(styles).toMatch(/\.runway-scanline\s*\{[^}]*will-change: transform;/s)
-    // 光带宽度是合成层位图面积的硬上限（内网无 GPU 机器流畅性关键指标），放宽需重新评估性能。
-    expect(styles).toMatch(/\.runway-scanline\s*\{[^}]*width: 10%;/s)
-    // 运动全部由 driveScanline 按设备像素取整推进，不再有 CSS 关键帧；基础 transform 停靠左缘外。
-    expect(extractCssBlock(styles, '.runway-scanline')).not.toContain('animation')
-    expect(extractCssBlock(styles, '.runway-scanline')).toContain('translateX(-100%)')
-    expect(styles).not.toContain('@keyframes runway-scanline-sweep')
-    expect(source).toContain('window.devicePixelRatio')
-    expect(source).toContain('Math.round(rawX * dpr) / dpr')
-    expect(source).toContain('requestAnimationFrame(driveScanline)')
-    expect(source).toContain('cancelAnimationFrame(scanlineRafId)')
+    // 光带高度是合成层位图面积的硬上限（内网无 GPU 机器流畅性关键指标），放宽需重新评估性能。
+    expect(styles).toMatch(/\.runway-scanline\s*\{[^}]*height: 10%;/s)
+    // 运动只动 transform，时间函数 steps(var(--scan-steps)) 保证每步恰为 1 个设备像素（位图不重采样）。
+    expect(styles).toMatch(/\.runway-scanline\s*\{[^}]*animation: runway-scanline-sweep 10s steps\(var\(--scan-steps\), end\) 1\.1s infinite both;/s)
+    expect(styles).toMatch(/@keyframes runway-scanline-sweep\s*\{\s*from\s*\{\s*transform: translateY\(var\(--scan-from\)\);\s*\}\s*to\s*\{\s*transform: translateY\(var\(--scan-to\)\);\s*\}\s*\}/s)
+    // 起止位移与步数由 syncScanlineMetrics 写入：(to - from) × dpr / steps 恰为 1；不再依赖 rAF 逐帧驱动。
+    expect(source).toContain('Math.round((panelHeight + beamHeight) * dpr)')
+    expect(source).toContain("'--scan-steps'")
+    expect(source).toContain("'--scan-to'")
+    expect(source).not.toContain('requestAnimationFrame(driveScanline)')
     expect(extractCssBlock(styles, '.runway-scanline')).not.toContain('box-shadow')
     expect(extractCssBlock(styles, '@media (prefers-reduced-motion: reduce)')).toMatch(/\.runway-scanline\s*\{[^}]*display: none !important;/s)
+    // 扫描方向自上而下：起点停靠上缘外、终点下缘外，亮前沿/辉光带镜像到底缘，拖尾向上渐暗；
+    // 左右端用静态遮罩羽化，光带如悬浮掠过而非整宽硬边。
+    expect(source).toContain("panel.style.setProperty('--scan-from', `${-beamHeight}px`)")
+    expect(source).toContain("panel.style.setProperty('--scan-to', `${steps / dpr - beamHeight}px`)")
+    expect(styles).toMatch(/\.screen4-runway\s*\{[^}]*--scan-from: -100%;[^}]*--scan-to: 1100%;/s)
+    expect(styles).toMatch(/\.runway-scanline\s*\{[^}]*background: linear-gradient\(180deg,/s)
+    expect(styles).toMatch(/\.runway-scanline\s*\{[^}]*mask-image: linear-gradient\(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%\);/s)
+    const scanline = extractCssBlock(styles, '.runway-scanline')
+    const scanGlow = extractCssBlock(scanline, '&::before')
+    const scanEdge = extractCssBlock(scanline, '&::after')
+    expect(scanGlow).toMatch(/bottom: 0;[^}]*height: 22px;[^}]*linear-gradient\(180deg,/)
+    expect(scanEdge).toMatch(/bottom: 0;[^}]*height: 2px;[^}]*linear-gradient\(90deg,/)
+    expect(scanGlow).not.toContain('top: 0;')
+    expect(scanEdge).not.toContain('top: 0;')
+    expect(styles).toMatch(/\.screen4-runway\.is-complete \.runway-scanline\s*\{[^}]*linear-gradient\(180deg,/s)
+  })
+
+  it('floats the broadcast as a frameless right-to-left marquee with edge fades', () => {
+    const plate = extractCssBlock(styles, '.runway-broadcast {')
+    expect(plate).not.toContain('border:')
+    expect(plate).not.toContain('background')
+    expect(plate).not.toContain('box-shadow')
+    expect(plate).not.toContain('&::before')
+    // 仅两缘 36px（约 1.5 字宽）羽化，中段 100% 不透明——文字到达视口中部时完全不受遮罩影响、保持锐利；
+    // 三段停靠（12px/24px/36px）模拟缓入缓出，且不用百分比：视口 320–560px 宽时百分比会把过渡区拉得过长。
+    expect(styles).toMatch(/\$broadcast-mask: linear-gradient\(90deg,\s*transparent 0,\s*rgba\(0, 0, 0, \.3\) 12px,\s*rgba\(0, 0, 0, \.78\) 24px,\s*#000 36px,\s*#000 calc\(100% - 36px\),/s)
+    expect(styles).toMatch(/\.broadcast-viewport\s*\{[^}]*-webkit-mask-image: \$broadcast-mask;[^}]*mask-image: \$broadcast-mask;/s)
+    expect(extractCssBlock(styles, '.broadcast-viewport')).not.toContain('%')
+    // 自右缘外整条飘入（兜底 100cqw = 视口宽），整条飘出左缘（兜底 -100% = 文本宽）后无缝衔接下一轮；
+    // 运行时由脚本写入精确到整设备像素的 --bc-from/--bc-to。
+    expect(styles).toMatch(/@keyframes broadcast-scroll\s*\{\s*from\s*\{\s*transform: translateX\(var\(--bc-from, 100cqw\)\);\s*\}\s*to\s*\{\s*transform: translateX\(var\(--bc-to, -100%\)\);\s*\}\s*\}/s)
+    expect(styles).not.toContain('translateX(36px)')
+    // 周期按"视口宽 + 文本宽"的全程换算，保证飘入飘出速度恒定。
+    expect(source).toContain('const travel = viewportWidth + (track?.offsetWidth ?? 0)')
+    expect(source).toContain('broadcastDuration.value = Math.max(10, Math.round(travel / 70))')
+    // 整像素步进：steps(N) 让每步恰好 1 个设备像素，位图只做整数平移不重采样，滚动中文字不发虚；
+    // 起点对齐整设备像素，终点 = 起点 - steps/dpr，保证步长严格等于 1/dpr CSS px。
+    expect(source).toContain('const steps = Math.max(1, Math.round(travel * dpr))')
+    expect(source).toContain('const from = Math.round(viewportWidth * dpr) / dpr')
+    expect(source).toContain("style.setProperty('--bc-to', `${from - steps / dpr}px`)")
+    expect(source).toContain('style.animationTimingFunction = `steps(${broadcastSteps.value}, end)`')
+    expect(styles).toMatch(/\.broadcast-track\s*\{[^}]*will-change: transform;/)
+    // 字号高于图例/整体进度（18px）一级，播报是顶栏主角；辉光半径仍 ≤ 8px 保持锐利。
+    expect(extractCssBlock(styles, '.broadcast-text')).toMatch(/font-size: 22px;/)
+    // 弱动效下静态居中展示，避开两侧羽化区。
+    expect(extractCssBlock(styles, '@media (prefers-reduced-motion: reduce)')).toMatch(/\.broadcast-track\s*\{[^}]*transform: translateX\(calc\(50cqw - 50%\)\);/s)
+  })
+
+  it('bakes static SVG glows into layered strokes so per-frame tiles skip blur filters', () => {
+    // 轨道虚线/光珠/推进条逐帧重栅格化经过的格子里，静态元素的 feGaussianBlur / drop-shadow 也会被逐帧重算；
+    // 改为宽描边烘焙后这些格子只剩描边成本。
+    expect(styles).toMatch(/\.runway-rail-glow\s*\{[^}]*stroke: url\('#s4-lane-base'\)/s)
+    expect(styles).toMatch(/\.runway-active-progress-glow\s*\{[^}]*stroke: #ffb036;/s)
+    expect(styles).toMatch(/\.node-halo-glow\s*\{[^}]*stroke: currentColor;/s)
+    expect(styles).toMatch(/\.milestone-progress-glow\s*\{[^}]*stroke: #3fd0f7;/s)
+    for (const selector of ['.runway-rail', '.runway-complete-path', '.runway-active-progress', '.node-halo', '.milestone-progress']) {
+      expect(extractCssBlock(styles, selector), selector).not.toMatch(/filter:/)
+    }
+    expect(styles).not.toMatch(/(?:rail|complete|active-progress|halo|milestone-progress)-glow[^{]*\{[^}]*filter:/s)
+    expect(template).toContain('class="node-halo-glow is-outer"')
+    expect(template).toContain('class="milestone-progress-glow is-outer"')
+    expect(template).toContain('class="runway-active-progress-glow"')
+    // 播报辉光呼吸改为 glow 层 opacity 动画（合成器推进），text-shadow 不再逐帧重算。
+    expect(template).toContain('class="broadcast-glow"')
+    expect(styles).toMatch(/\.broadcast-glow\s*\{[^}]*will-change: opacity;[^}]*animation: broadcast-glow-breathe 2\.6s ease-in-out infinite;/s)
+    expect(styles).toMatch(/@keyframes broadcast-glow-breathe\s*\{[^}]*opacity/s)
+    expect(styles).not.toMatch(/@keyframes broadcast-glow-breathe\s*\{[^}]*text-shadow/s)
+    expect(extractCssBlock(styles, '.broadcast-text')).not.toContain('animation:')
+    // 辉光贴边不成板：中文笔画密、字距仅约 2px，宽半径 text-shadow 会把字腔与字间填满，在文字后方糊成矩形光底。
+    // 中段清晰优先：文本层半径收紧到 ≤ 2px，glow 呼吸层 ≤ 12px 且峰值透明度 ≤ .5，两层都不允许出现 background。
+    const blurRadii = (block: string) => [...block.matchAll(/0 0 (\d+)px/g)].map(m => Number(m[1]))
+    // 文本主体（不含起始菱形标记的小点辉光）半径 ≤ 2px，glow 呼吸层 ≤ 12px 且峰值透明度 ≤ .5。
+    const textBlock = extractCssBlock(styles, '.broadcast-text')
+    expect(Math.max(...blurRadii(textBlock.slice(0, textBlock.indexOf('&::before'))))).toBeLessThanOrEqual(2)
+    expect(Math.max(...blurRadii(extractCssBlock(styles, '.broadcast-glow')))).toBeLessThanOrEqual(12)
+    const glowOpacities = [...extractCssBlock(styles, '@keyframes broadcast-glow-breathe').matchAll(/opacity: (\.?\d+(?:\.\d+)?)/g)].map(m => Number(m[1]))
+    expect(Math.max(...glowOpacities)).toBeLessThanOrEqual(.5)
+    expect(extractCssBlock(styles, '.broadcast-text')).not.toContain('background')
+    expect(extractCssBlock(styles, '.broadcast-glow')).not.toContain('background')
   })
 
   it('shows row turns as a downward continuation', () => {

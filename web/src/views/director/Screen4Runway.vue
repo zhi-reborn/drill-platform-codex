@@ -14,7 +14,9 @@
       <div v-if="broadcastActive" class="runway-broadcast" role="status" :aria-label="`大屏广播：${broadcastText}`">
         <div class="broadcast-viewport">
           <div ref="broadcastTrackRef" class="broadcast-track" :style="broadcastTrackStyle">
-            <span class="broadcast-text">{{ broadcastText }}</span>
+            <span class="broadcast-text">
+              <span class="broadcast-copy">{{ broadcastText }}<span class="broadcast-glow" aria-hidden="true">{{ broadcastText }}</span></span>
+            </span>
           </div>
         </div>
       </div>
@@ -105,12 +107,26 @@
 
       <rect class="runway-grid" x="18" y="18" width="1004" :height="layout.viewBoxHeight - 36" rx="22" />
       <path class="runway-shadow" :d="layout.trackPath" />
+      <path class="runway-rail-glow is-outer" :d="layout.trackPath" />
+      <path class="runway-rail-glow is-mid" :d="layout.trackPath" />
+      <path class="runway-rail-glow is-inner" :d="layout.trackPath" />
       <path class="runway-rail" :d="layout.trackPath" />
       <path class="runway-dashes" :d="layout.trackPath" />
+      <path v-if="completedPath" class="runway-complete-glow is-outer" :d="completedPath" />
+      <path v-if="completedPath" class="runway-complete-glow is-inner" :d="completedPath" />
       <path v-if="completedPath" ref="completePathRef" class="runway-complete-path" :d="completedPath" />
       <path v-if="completedPath" ref="completeCoreRef" class="runway-complete-core" :d="completedPath" />
       <path v-if="completedPath" class="runway-complete-flow" :d="completedPath" />
       <path v-if="activePath" class="runway-active-path" :d="activePath" />
+      <g
+        v-if="activeHop && activeHop.strokeLength > 0.5"
+        :key="`${activeIndex}-glow`"
+        class="runway-active-progress-glow"
+        :style="{ strokeDasharray: `${activeHop.strokeLength} 99999` }"
+      >
+        <path class="is-outer" :d="activePath" />
+        <path class="is-inner" :d="activePath" />
+      </g>
       <path
         v-if="activeHop && activeHop.strokeLength > 0.5"
         :key="activeIndex"
@@ -174,6 +190,8 @@
         <title>{{ item.node.name }}</title>
         <circle class="node-orbit node-orbit-outer" r="38" />
         <circle class="node-orbit node-orbit-inner" r="29" />
+        <circle class="node-halo-glow is-outer" r="25" />
+        <circle class="node-halo-glow is-inner" r="25" />
         <circle class="node-halo" r="25" />
         <circle class="node-core" r="17" />
         <path v-if="item.isCompleted" class="node-check" d="M -7 0 L -2 6 L 9 -7" />
@@ -226,6 +244,16 @@
             />
           </g>
           <circle class="milestone-track" r="46" />
+          <circle
+            class="milestone-progress-glow is-outer"
+            r="46"
+            :style="{ strokeDasharray: `${milestoneArcLength} ${MILESTONE_CIRCUMFERENCE}` }"
+          />
+          <circle
+            class="milestone-progress-glow is-inner"
+            r="46"
+            :style="{ strokeDasharray: `${milestoneArcLength} ${MILESTONE_CIRCUMFERENCE}` }"
+          />
           <circle
             class="milestone-progress"
             r="46"
@@ -418,6 +446,7 @@ let prevCompletedLength = 0
 watch(completedPath, () => {
   // 灯芯与导轨共用同一条路径，描入动画必须逐帧同步。
   const elements = [completePathRef.value, completeCoreRef.value]
+    .concat(Array.from(rootRef.value?.querySelectorAll<SVGPathElement>('.runway-complete-glow') ?? []))
     .filter((el): el is SVGPathElement => Boolean(el))
   if (!elements.length) {
     prevCompletedEnd = null
@@ -569,20 +598,34 @@ const allTasksCompleted = computed(() => {
 const broadcastText = computed(() => (props.broadcast?.content ?? '').trim())
 const broadcastActive = computed(() => Boolean(props.broadcast?.enabled && broadcastText.value))
 
-// 滚动速度恒定（约 70px/s）：文本在视口左侧整体可见（起始留白 36px，与 CSS keyframes 一致），
-// 向右滑出视口后停留片刻再循环；周期按"视口宽 - 起始留白"的行程换算，并预留 10% 停顿帧。
+// 滚动速度恒定（约 70px/s）：文本整条自视口右缘外飘入，穿过视口后从左缘整条飘出再循环；
+// 周期按"视口宽 + 文本宽"的全程换算。
 const broadcastTrackRef = ref<HTMLElement | null>(null)
 const broadcastDuration = ref(30)
-const broadcastTrackStyle = computed(() => ({ animationDuration: `${broadcastDuration.value}s` }))
+const broadcastSteps = ref(0)
+// 整像素步进：steps(N) 让每步恰好 1 个设备像素，位图只做整数平移不重采样，滚动中文字不发虚
+// （与扫描线同一套无 GPU 约定）；未测得步数前沿用 CSS 的 linear 兜底。
+const broadcastTrackStyle = computed(() => {
+  const style: Record<string, string> = { animationDuration: `${broadcastDuration.value}s` }
+  if (broadcastSteps.value > 0) style.animationTimingFunction = `steps(${broadcastSteps.value}, end)`
+  return style
+})
 
 watch([broadcastActive, broadcastText], async ([active]) => {
   if (!active) return
   await nextTick()
   const track = broadcastTrackRef.value
   const viewportWidth = track?.parentElement?.clientWidth ?? 0
-  if (viewportWidth > 36) {
-    const crossing = (viewportWidth - 36) / 70
-    broadcastDuration.value = Math.max(12, Math.round(crossing / 0.9))
+  if (viewportWidth > 0) {
+    const dpr = window.devicePixelRatio || 1
+    const travel = viewportWidth + (track?.offsetWidth ?? 0)
+    broadcastDuration.value = Math.max(10, Math.round(travel / 70))
+    // 起点对齐整设备像素，终点 = 起点 - steps/dpr：每步位移严格等于 1/dpr CSS px，全程无亚像素漂移。
+    const steps = Math.max(1, Math.round(travel * dpr))
+    const from = Math.round(viewportWidth * dpr) / dpr
+    broadcastSteps.value = steps
+    track?.style.setProperty('--bc-from', `${from}px`)
+    track?.style.setProperty('--bc-to', `${from - steps / dpr}px`)
   }
 }, { immediate: true })
 
@@ -812,59 +855,41 @@ function triggerRunwayAbsorption(root: HTMLElement, x: number, y: number) {
   }
 }
 
-// ===== 扫描线步进驱动（无 GPU 机器防微振） =====
-// 百分比位移让光带每帧落在亚像素位置：软件渲染下热线与渐变按不同小数相位逐帧重采样，
-// 表现为持续"抖动/微振"（内网普通机明显，高分屏开发机被 GPU 合成与 DPR 掩盖）。
-// 改由 rAF 驱动：1. 位移按设备像素取整——位图逐帧内容一致、仅整数平移，从根上消除微振；
-// 2. 位置是绝对时间的纯函数——丢帧只表现为"慢半拍"，不会忽快忽慢；
-// 3. 只写 transform（层保持缓存位图、不触发布局），宽度仅在尺寸变化时测量，驱动环路零布局读取。
+// ===== 扫描线：合成器动画 + 设备像素整数步进（无 GPU 机器防卡顿/微振） =====
+// 旧方案由 rAF 逐帧写 transform：主线程被 SVG 虚线/播报等动画占用时帧回调迟到，光带随之忽快忽慢。
+// 现改为 CSS transform 动画——由合成线程独立推进，主线程卡顿不影响扫描节奏。
+// 时间函数取 steps(N)：每步恰好 1 个设备像素，位图仅做整数平移不重采样，同时消除百分比位移的亚像素微振。
 const scanlineRef = ref<HTMLElement | null>(null)
-const SCANLINE_PERIOD_MS = 16000
-const SCANLINE_DELAY_MS = 1100
-let scanlineEpoch = 0
-let scanlineRafId = 0
-let scanlineBeamWidth = 0
-let scanlineTravel = 0
 let scanlineResizeObserver: ResizeObserver | null = null
 
-function measureScanline() {
-  const beam = scanlineRef.value
+// 量取面板/光带高度并写入 CSS 变量：--scan-from/--scan-to 为起止位移（上缘外 → 下缘外），--scan-steps 为步数，
+// 使 (to - from) × dpr / steps 恰为 1——动画每步下移 1 个设备像素。
+function syncScanlineMetrics() {
   const panel = rootRef.value
-  if (!beam || !panel) return
-  scanlineBeamWidth = beam.offsetWidth
-  scanlineTravel = panel.clientWidth + scanlineBeamWidth
-}
-
-function driveScanline(now: number) {
   const beam = scanlineRef.value
-  if (beam && scanlineTravel > 0) {
-    const elapsed = now - scanlineEpoch
-    if (elapsed >= 0) {
-      const progress = (elapsed % SCANLINE_PERIOD_MS) / SCANLINE_PERIOD_MS
-      const rawX = progress * scanlineTravel - scanlineBeamWidth
-      const dpr = window.devicePixelRatio || 1
-      const snappedX = Math.round(rawX * dpr) / dpr
-      beam.style.transform = `translateX(${snappedX}px)`
-    }
-  }
-  scanlineRafId = requestAnimationFrame(driveScanline)
+  if (!panel || !beam) return
+  const dpr = window.devicePixelRatio || 1
+  const panelHeight = panel.getBoundingClientRect().height
+  const beamHeight = beam.getBoundingClientRect().height
+  const steps = Math.max(1, Math.round((panelHeight + beamHeight) * dpr))
+  panel.style.setProperty('--scan-from', `${-beamHeight}px`)
+  panel.style.setProperty('--scan-to', `${steps / dpr - beamHeight}px`)
+  panel.style.setProperty('--scan-steps', String(steps))
 }
 
 onMounted(() => {
   if (prefersReducedMotion()) return
-  measureScanline()
+  syncScanlineMetrics()
+  // 跨不同 DPR 的屏幕拖动窗口时元素尺寸可能不变，补监听 resize 以重新对齐设备像素。
+  window.addEventListener('resize', syncScanlineMetrics)
   if (typeof ResizeObserver !== 'undefined' && rootRef.value) {
-    scanlineResizeObserver = new ResizeObserver(measureScanline)
+    scanlineResizeObserver = new ResizeObserver(syncScanlineMetrics)
     scanlineResizeObserver.observe(rootRef.value)
   }
-  scanlineRafId = requestAnimationFrame(now => {
-    scanlineEpoch = now + SCANLINE_DELAY_MS
-    driveScanline(now)
-  })
 })
 
 onUnmounted(() => {
-  cancelAnimationFrame(scanlineRafId)
+  window.removeEventListener('resize', syncScanlineMetrics)
   scanlineResizeObserver?.disconnect()
   scanlineResizeObserver = null
 })
@@ -897,6 +922,10 @@ onUnmounted(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
+  // 扫描线起止位移与步数的测量前兜底值（挂载后由 syncScanlineMetrics 覆盖）：上缘外 → 下缘外。
+  --scan-from: -100%;
+  --scan-to: 1100%;
+  --scan-steps: 1;
   isolation: isolate;
   contain: paint style;
   border-radius: 18px;
@@ -914,53 +943,58 @@ onUnmounted(() => {
   background: radial-gradient(ellipse at 50% 60%, rgba(27, 94, 150, 0.05), transparent 72%);
 }
 
-// 雷达扫描带：从左到右循环掠过跑道面板，置于 SVG 之下，光自轨道与节点下方透出。
+// 雷达扫描带：自上而下循环掠过跑道面板，置于 SVG 之下，光自轨道与节点下方透出。
 // 无 GPU（软件渲染）流畅性约定：
-// 1. 位移由 driveScanline 脚本按设备像素取整推进——百分比位移每帧落在亚像素位置，
-//    软件渲染下热线与渐变按不同小数相位逐帧重采样，表现为持续微振（内网低分屏尤甚）；
-// 2. 前沿辉光用渐变烘焙进静态位图，禁用 box-shadow 模糊（主线程路径下模糊会逐帧重算）；
-// 3. 进出场交给面板 overflow 裁切做几何揭示（光束"入画"），不引入第二运动属性；
-// 4. 光带仅占面板宽 10%——合成层位图面积与每次搬运量的硬上限。
-// 基础 transform 停靠左缘外：脚本接管前保持不可见，起点即"入画"。
+// 1. 位移交给 CSS transform 动画，由合成线程独立推进——主线程被 SVG 虚线/播报等动画占用时也不丢拍；
+// 2. 时间函数 steps(var(--scan-steps))：每步恰好 1 个设备像素，位图仅整数平移不重采样，杜绝亚像素微振；
+// 3. 前沿辉光用渐变烘焙进静态位图，禁用 box-shadow 模糊（软件渲染下模糊会逐帧重算）；
+// 4. 进出场交给面板 overflow 裁切做几何揭示（光束"入画"），不引入第二运动属性；
+// 5. 光带仅占面板高 10%——合成层位图面积与每次搬运量的硬上限。
+// 基础 transform 停靠上缘外：动画延迟期内（fill-mode both 取 from 帧）保持不可见，起点即"入画"。
 .runway-scanline {
   position: absolute;
   top: 0;
-  bottom: 0;
+  right: 0;
   left: 0;
-  width: 10%;
+  height: 10%;
   pointer-events: none;
-  transform: translateX(-100%);
+  transform: translateY(var(--scan-from));
   will-change: transform;
-  background: linear-gradient(90deg,
+  animation: runway-scanline-sweep 10s steps(var(--scan-steps), end) 1.1s infinite both;
+  // 180deg：渐变 0% 在上、100% 在下——亮前沿贴底缘（行进方向），拖尾向上渐暗；
+  // 左右端用静态遮罩羽化（一次光栅化），光带如悬浮掠过跑道而非整宽硬边。
+  background: linear-gradient(180deg,
     rgba(73, 217, 249, 0) 0%,
-    rgba(73, 217, 249, 0.045) 42%,
-    rgba(73, 217, 249, 0.1) 74%,
-    rgba(122, 239, 255, 0.24) 100%);
+    rgba(73, 217, 249, 0.035) 38%,
+    rgba(73, 217, 249, 0.1) 72%,
+    rgba(122, 239, 255, 0.26) 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 14%, #000 86%, transparent 100%);
 
   // 前沿辉光带：渐变模拟柔光（无模糊运算），随母层一次性光栅化。
   &::before {
     content: '';
     position: absolute;
-    top: 0;
     right: 0;
     bottom: 0;
-    width: 22px;
-    background: linear-gradient(90deg,
+    left: 0;
+    height: 22px;
+    background: linear-gradient(180deg,
       rgba(73, 217, 249, 0) 0%,
       rgba(73, 217, 249, 0.12) 55%,
-      rgba(140, 240, 255, 0.38) 100%);
+      rgba(140, 240, 255, 0.4) 100%);
   }
 
-  // 扫描前沿热线：拖尾渐暗、前沿锐亮，上下端羽化避免硬切。
+  // 扫描前沿热线：拖尾渐暗、前沿锐亮，左右端羽化避免硬切。
   &::after {
     content: '';
     position: absolute;
-    top: 0;
     right: 0;
     bottom: 0;
-    width: 2px;
+    left: 0;
+    height: 2px;
     border-radius: 2px;
-    background: linear-gradient(180deg,
+    background: linear-gradient(90deg,
       rgba(158, 239, 255, 0) 0%,
       #9defff 16%,
       #7deaff 50%,
@@ -969,23 +1003,28 @@ onUnmounted(() => {
   }
 }
 
+@keyframes runway-scanline-sweep {
+  from { transform: translateY(var(--scan-from)); }
+  to { transform: translateY(var(--scan-to)); }
+}
+
 // 阶段达成：扫描带切换为完成链路的绿色能量语义，与里程碑同色系。
 .screen4-runway.is-complete .runway-scanline {
-  background: linear-gradient(90deg,
+  background: linear-gradient(180deg,
     rgba(66, 240, 164, 0) 0%,
-    rgba(66, 240, 164, 0.045) 42%,
-    rgba(66, 240, 164, 0.1) 74%,
-    rgba(160, 255, 214, 0.24) 100%);
+    rgba(66, 240, 164, 0.035) 38%,
+    rgba(66, 240, 164, 0.1) 72%,
+    rgba(160, 255, 214, 0.26) 100%);
 
   &::before {
-    background: linear-gradient(90deg,
+    background: linear-gradient(180deg,
       rgba(66, 240, 164, 0) 0%,
       rgba(66, 240, 164, 0.12) 55%,
-      rgba(160, 255, 214, 0.38) 100%);
+      rgba(160, 255, 214, 0.4) 100%);
   }
 
   &::after {
-    background: linear-gradient(180deg,
+    background: linear-gradient(90deg,
       rgba(180, 255, 217, 0) 0%,
       #b4ffd9 16%,
       #7df5ba 50%,
@@ -1609,58 +1648,46 @@ onUnmounted(() => {
   }
 }
 
-// ===== 大屏广播：居中滚动播报铭牌 =====
-// 与状态图例、整体进度同线同高，三者常驻同排；播报铭牌收窄居中，不再铺满整行，
-// 左右缘对称能量条呼应两侧铭牌；文本带 ◆ 引导符，整条可见后向右滑出循环。
+// ===== 大屏广播：居中悬浮的右→左飘字播报（无底框） =====
+// 与状态图例、整体进度同线同高；不绘制铭牌底框，文字自带琥珀辉光，
+// 经视口遮罩自右缘淡入、匀速向左飘过、从左缘淡出，循环往复。
 .runway-broadcast {
   position: relative;
   grid-column: 2;
   box-sizing: border-box;
   width: clamp(320px, 34vw, 560px);
   min-width: 0;
-  height: 38px;
+  height: 44px;
   display: flex;
   align-items: center;
-  padding: 0 16px;
-  border: 1px solid rgba(255, 190, 96, .38);
-  border-radius: 10px;
-  background:
-    linear-gradient(105deg, rgba(8, 30, 46, .92), rgba(24, 36, 48, .7)),
-    radial-gradient(ellipse at 50% 0%, rgba(255, 176, 64, .14), transparent 68%);
-  box-shadow:
-    inset 0 1px 0 rgba(190, 245, 255, .12),
-    inset 0 0 18px rgba(56, 200, 231, .08),
-    0 10px 26px rgba(0, 7, 18, .38);
   animation: legend-arrive .6s cubic-bezier(.2, .8, .25, 1) both;
-
-  // 左右对称琥珀能量条：与文字同色系，标明"优先级播报"通道。
-  &::before,
-  &::after {
-    content: '';
-    position: absolute;
-    top: 10px;
-    bottom: 10px;
-    width: 3px;
-    border-radius: 999px;
-    background: linear-gradient(180deg, #ffe9ad, #ff9f1a);
-    box-shadow: 0 0 10px rgba(255, 176, 32, .55);
-  }
-
-  &::before { left: 0; }
-  &::after { right: 0; }
 }
+
+// 播报视口遮罩：只在两缘 36px（约 1.5 字宽）内羽化——文字进出时柔和淡入淡出，
+// 中段完全不受遮罩影响、保持 100% 不透明。三段停靠模拟缓入缓出：贴边 12px 近乎全透明、
+// 24px 处越过半透、36px 处到达实色；不用百分比，避免视口 320–560px 宽时过渡区被拉得过长。
+$broadcast-mask: linear-gradient(90deg,
+  transparent 0,
+  rgba(0, 0, 0, .3) 12px,
+  rgba(0, 0, 0, .78) 24px,
+  #000 36px,
+  #000 calc(100% - 36px),
+  rgba(0, 0, 0, .78) calc(100% - 24px),
+  rgba(0, 0, 0, .3) calc(100% - 12px),
+  transparent 100%);
 
 .broadcast-viewport {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   container-type: inline-size;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent);
-  mask-image: linear-gradient(90deg, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+  -webkit-mask-image: $broadcast-mask;
+  mask-image: $broadcast-mask;
 }
 
-// 单份文本：起点停在视口左侧留白处（36px，整条播报完整可见，不从画外切入），
-// 向右滑出（100cqw = 视口宽）后停留 10% 周期再循环；左端不再羽化入场，右端遮罩羽化出场。
+// 单份文本：起点整条停在视口右缘外，匀速向左穿过视口，整条飘出左缘后无缝衔接下一轮；
+// 两端淡入淡出交给视口遮罩。运行时改为 steps(N) 整像素步进（见脚本），位图只做整数平移不重采样，
+// 文字滚动中始终锐利；CSS 的 linear 仅为测量前的兜底。
 .broadcast-track {
   display: inline-flex;
   align-items: center;
@@ -1670,66 +1697,71 @@ onUnmounted(() => {
   animation: broadcast-scroll 30s linear infinite;
 }
 
-// 重要播报配色：暖白热核 + 琥珀辉光的"熔金"层次——字形用高亮暖白保证最大对比与锐利度，
-// 光晕用琥珀/橙金渲染警示氛围；辉光全部由 text-shadow 承担（不用 filter / 渐变裁剪），
-// 避免合成层重采样导致滚动时文字发虚。
+// 重要播报配色：暖白热核 + 琥珀贴边辉光的"熔金"层次——字形用高亮暖白保证最大对比与锐利度。
+// 中段清晰优先：文本层辉光半径收紧到 ≤ 2px，只做贴边暖光；中文笔画密、字距仅约 2px，
+// 宽半径会把字腔与字间晕开、在文字后方糊成一块光板，更远的氛围光交给 glow 呼吸层以极低透明度承担。
+// 辉光全部由 text-shadow 承担（不用 filter / 渐变裁剪），避免合成层重采样导致滚动时文字发虚。
+// 呼吸辉光拆层：底层文字只携带静态贴边辉光（一次光栅化，字形任何帧都锐利）；
+// 上层同字形 glow 层仅做 opacity 呼吸（合成器动画），替代逐帧重绘 + 重算多重 text-shadow 模糊——
+// 无 GPU 机器上滚动播报不再拖累主线程。
 .broadcast-text {
   display: inline-flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   flex: 0 0 auto;
   color: #fff6df;
-  font-size: 18px;
+  // 22px：高于图例/整体进度（18px）一级，让播报成为顶栏主角。
+  font-size: 22px;
   font-weight: 700;
   letter-spacing: .12em;
   line-height: 1;
+  // 1px 白色提亮 + 2px 琥珀贴边光：足够"熔金"，又不糊字。
   text-shadow:
     0 0 1px rgba(255, 255, 255, .9),
-    0 0 8px rgba(255, 200, 84, .6),
-    0 0 20px rgba(255, 150, 24, .38),
-    0 0 36px rgba(255, 110, 0, .2);
-  animation: broadcast-glow-breathe 2.6s ease-in-out infinite;
+    0 0 2px rgba(255, 230, 170, .5);
 
   // 消息起始的菱形标记随文本滚动，点明"一条完整播报"的边界。
   &::before {
     content: '◆';
     flex: 0 0 auto;
     color: #ffd873;
-    font-size: 9px;
+    font-size: 10px;
     line-height: 1;
-    text-shadow: 0 0 8px rgba(255, 190, 80, .9);
+    text-shadow: 0 0 4px rgba(255, 190, 80, .6);
     transform: translateY(-.5px);
   }
 }
 
-@keyframes broadcast-scroll {
-  // 起点整条文本即完整可见，仅以极短淡入替代"从画外滑入"，随后向右滑出。
-  0% {
-    transform: translateX(36px);
-    opacity: 0;
-  }
-  4% { opacity: 1; }
-  90%,
-  100% { transform: translateX(100cqw); }
+.broadcast-copy {
+  position: relative;
+  display: inline-block;
 }
 
-// 播报辉光呼吸：仅动画 text-shadow（触发重绘重栅格化，文字任何帧都保持锐利）。
+.broadcast-glow {
+  position: absolute;
+  inset: 0;
+  color: transparent;
+  opacity: .12;
+  pointer-events: none;
+  // 呼吸层只做极淡的暖色氛围光：峰值也不会在文字后方糊成光板，中段读起来始终清晰。
+  text-shadow:
+    0 0 5px rgba(255, 214, 120, .6),
+    0 0 12px rgba(255, 150, 24, .14);
+  will-change: opacity;
+  animation: broadcast-glow-breathe 2.6s ease-in-out infinite;
+}
+
+// 兜底值：100cqw = 视口宽（右缘外），-100% = 文本宽（左缘外）；运行时由脚本写入整像素步进的精确起止值。
+@keyframes broadcast-scroll {
+  from { transform: translateX(var(--bc-from, 100cqw)); }
+  to { transform: translateX(var(--bc-to, -100%)); }
+}
+
+// 播报辉光呼吸：只动 glow 层的 opacity（合成器推进），字形本体不动不重绘；峰值 ≤ .45 保持克制。
 @keyframes broadcast-glow-breathe {
   0%,
-  100% {
-    text-shadow:
-      0 0 1px rgba(255, 255, 255, .9),
-      0 0 8px rgba(255, 200, 84, .6),
-      0 0 20px rgba(255, 150, 24, .38),
-      0 0 36px rgba(255, 110, 0, .2);
-  }
-  50% {
-    text-shadow:
-      0 0 1px rgba(255, 255, 255, 1),
-      0 0 12px rgba(255, 206, 96, .85),
-      0 0 26px rgba(255, 160, 32, .55),
-      0 0 44px rgba(255, 120, 8, .32);
-  }
+  100% { opacity: .12; }
+  50% { opacity: .45; }
 }
 
 .runway-svg {
@@ -1754,13 +1786,16 @@ onUnmounted(() => {
 
 .runway-shadow,
 .runway-rail,
+.runway-rail-glow,
 .runway-dashes,
+.runway-complete-glow,
 .runway-complete-path,
 .runway-complete-core,
 .runway-complete-flow,
 .runway-active-path,
 .runway-active-progress,
-.runway-active-progress-core {
+.runway-active-progress-core,
+.runway-active-progress-glow {
   fill: none;
   stroke-linecap: round;
   stroke-linejoin: round;
@@ -1771,10 +1806,18 @@ onUnmounted(() => {
   stroke-width: 27;
 }
 
+// 轨道辉光烘焙为三层宽描边（无模糊运算）：轨道虚线逐帧重栅格化经过的格子不再重算 feGaussianBlur。
+.runway-rail-glow {
+  stroke: url('#s4-lane-base');
+
+  &.is-inner { stroke-width: 30; stroke-opacity: .17; }
+  &.is-mid { stroke-width: 40; stroke-opacity: .08; }
+  &.is-outer { stroke-width: 50; stroke-opacity: .035; }
+}
+
 .runway-rail {
   stroke: url('#s4-lane-base');
   stroke-width: 15;
-  filter: url('#s4-soft-glow');
 }
 
 .runway-dashes {
@@ -1784,11 +1827,19 @@ onUnmounted(() => {
   animation: runway-drift 4.8s linear infinite;
 }
 
+// 完成链路辉光烘焙为双层宽描边（无模糊运算），与主路径共用 FLIP 描入节奏。
+.runway-complete-glow {
+  stroke: #1dec93;
+  transition: stroke-dashoffset .75s cubic-bezier(.3, .75, .3, 1);
+
+  &.is-inner { stroke-width: 29; stroke-opacity: .32; }
+  &.is-outer { stroke-width: 43; stroke-opacity: .14; }
+}
+
 .runway-complete-path {
   stroke: url('#s4-lane-complete');
   // 完整覆盖 15px 蓝轨，完成区间读作一条连续绿色链路。
   stroke-width: 15;
-  filter: drop-shadow(0 0 7px rgba(29, 236, 147, .58));
   // 新增段由脚本 FLIP 描入（旧段保持原位），无需整体淡入。
   transition: stroke-dashoffset .75s cubic-bezier(.3, .75, .3, 1);
 }
@@ -1820,10 +1871,18 @@ onUnmounted(() => {
   animation: active-energy 1.8s linear infinite;
 }
 
+// 推进条辉光烘焙为双层宽描边（无模糊运算）：dasharray 由分组统一下发并继承，与灯芯同步伸展。
+.runway-active-progress-glow {
+  stroke: #ffb036;
+  transition: stroke-dasharray .55s cubic-bezier(.3, .75, .3, 1);
+
+  .is-inner { stroke-width: 27; stroke-opacity: .36; }
+  .is-outer { stroke-width: 41; stroke-opacity: .16; }
+}
+
 .runway-active-progress {
   stroke: url('#s4-lane-progress');
   stroke-width: 13;
-  filter: drop-shadow(0 0 7px rgba(255, 176, 54, .66));
   // 每完成一步，能量条平滑推进到新的比例位置。
   transition: stroke-dasharray .55s cubic-bezier(.3, .75, .3, 1);
 }
@@ -2075,11 +2134,19 @@ onUnmounted(() => {
   opacity: .78;
 }
 
+// 节点辉光烘焙为双层宽描边（无模糊运算）：轨道虚线逐帧重栅格化经过节点所在格子时不再重算 feGaussianBlur。
+.node-halo-glow {
+  fill: none;
+  stroke: currentColor;
+
+  &.is-inner { stroke-width: 21; stroke-opacity: .2; }
+  &.is-outer { stroke-width: 31; stroke-opacity: .09; }
+}
+
 .node-halo {
   fill: var(--node-soft);
   stroke: currentColor;
   stroke-width: 5;
-  filter: url('#s4-soft-glow');
 }
 
 .node-core {
@@ -2188,11 +2255,23 @@ onUnmounted(() => {
   stroke: url('#s4-hub-arc');
   stroke-width: 7;
   stroke-linecap: round;
-  filter: url('#s4-soft-glow');
   transform: rotate(-90deg);
   animation: path-arrive .8s ease both;
   // 每完成一步，终点进度环平滑伸展。
   transition: stroke-dasharray .6s cubic-bezier(.3, .75, .3, 1);
+}
+
+// 进度弧辉光烘焙为双层宽描边（无模糊运算）：里程碑格随扫描环逐帧重栅格化时不再重算 feGaussianBlur。
+.milestone-progress-glow {
+  fill: none;
+  stroke: #3fd0f7;
+  stroke-linecap: round;
+  transform: rotate(-90deg);
+  animation: path-arrive .8s ease both;
+  transition: stroke-dasharray .6s cubic-bezier(.3, .75, .3, 1);
+
+  &.is-inner { stroke-width: 17; stroke-opacity: .3; }
+  &.is-outer { stroke-width: 27; stroke-opacity: .13; }
 }
 
 .milestone-plate {
@@ -2497,13 +2576,14 @@ onUnmounted(() => {
   .turn-core-glow,
   .runway-broadcast,
   .broadcast-track,
-  .broadcast-text {
+  .broadcast-text,
+  .broadcast-glow {
     animation: none !important;
   }
 
-  // 弱动效下静态展示，起点落在左侧羽化区之外，避免文字被遮罩削淡。
+  // 弱动效下静态居中展示，避开两侧羽化区，避免文字被遮罩削淡。
   .broadcast-track {
-    transform: translateX(36px);
+    transform: translateX(calc(50cqw - 50%));
   }
 }
 
