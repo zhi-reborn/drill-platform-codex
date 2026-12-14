@@ -196,6 +196,10 @@ describe('screen4 runway component', () => {
     expect(plate).not.toContain('background')
     expect(plate).not.toContain('box-shadow')
     expect(plate).not.toContain('&::before')
+    // 只用系统自带常用字体、按平台逐级兜底（Windows 雅黑 → macOS 苹方 → Linux 思源/Noto/文泉驿 → system-ui），
+    // 且不引入任何网络字体：内网/无 GPU 机器零加载成本；所列字体均有真实粗体字面，避免伪粗体发糊。
+    expect(plate).toMatch(/font-family:\s*'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB',\s*'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', system-ui, sans-serif;/)
+    expect(styles).not.toMatch(/@font-face|fonts\.googleapis|url\([^)]*\.(woff2?|ttf|otf)/i)
     // 仅两缘 36px（约 1.5 字宽）羽化，中段 100% 不透明——文字到达视口中部时完全不受遮罩影响、保持锐利；
     // 三段停靠（12px/24px/36px）模拟缓入缓出，且不用百分比：视口 320–560px 宽时百分比会把过渡区拉得过长。
     expect(styles).toMatch(/\$broadcast-mask: linear-gradient\(90deg,\s*transparent 0,\s*rgba\(0, 0, 0, \.3\) 12px,\s*rgba\(0, 0, 0, \.78\) 24px,\s*#000 36px,\s*#000 calc\(100% - 36px\),/s)
@@ -207,7 +211,15 @@ describe('screen4 runway component', () => {
     expect(styles).not.toContain('translateX(36px)')
     // 周期按"视口宽 + 文本宽"的全程换算，保证飘入飘出速度恒定。
     expect(source).toContain('const travel = viewportWidth + (track?.offsetWidth ?? 0)')
-    expect(source).toContain('broadcastDuration.value = Math.max(10, Math.round(travel / 70))')
+    // 步进节奏对齐刷新周期（rAF 实测帧间隔，取最接近 70px/s 的整分数/整数倍），每帧恰好前进整数像素，
+    // 避免 1px/2px 交替造成的周期性卡顿；时长 = 步数 × 步长。
+    expect(source).toContain('const BROADCAST_SPEED = 70')
+    expect(source).toContain('const candidates = [1, 2, 3, 4].map(k => frameMs / k).concat([2, 3, 4].map(m => frameMs * m))')
+    expect(source).toContain('return { steps, durationMs: steps * stepMs }')
+    expect(source).toContain('broadcastDuration.value = durationMs / 1000')
+    expect(source).toContain('requestAnimationFrame(tick)')
+    // 文本变更时重建轨道，新消息从右缘重新飘入而不是在半途跳位。
+    expect(template).toContain(':key="broadcastText" ref="broadcastTrackRef"')
     // 整像素步进：steps(N) 让每步恰好 1 个设备像素，位图只做整数平移不重采样，滚动中文字不发虚；
     // 起点对齐整设备像素，终点 = 起点 - steps/dpr，保证步长严格等于 1/dpr CSS px。
     expect(source).toContain('const steps = Math.max(1, Math.round(travel * dpr))')
@@ -215,8 +227,10 @@ describe('screen4 runway component', () => {
     expect(source).toContain("style.setProperty('--bc-to', `${from - steps / dpr}px`)")
     expect(source).toContain('style.animationTimingFunction = `steps(${broadcastSteps.value}, end)`')
     expect(styles).toMatch(/\.broadcast-track\s*\{[^}]*will-change: transform;/)
-    // 字号高于图例/整体进度（18px）一级，播报是顶栏主角；辉光半径仍 ≤ 8px 保持锐利。
-    expect(extractCssBlock(styles, '.broadcast-text')).toMatch(/font-size: 22px;/)
+    // 字号高于图例/整体进度（18px）两级，播报是顶栏主角；字芯纯白取最大对比，辉光半径仍 ≤ 8px 保持锐利。
+    const broadcastText = extractCssBlock(styles, '.broadcast-text')
+    expect(broadcastText).toMatch(/font-size: 26px;/)
+    expect(broadcastText).toMatch(/color: #fff;/)
     // 弱动效下静态居中展示，避开两侧羽化区。
     expect(extractCssBlock(styles, '@media (prefers-reduced-motion: reduce)')).toMatch(/\.broadcast-track\s*\{[^}]*transform: translateX\(calc\(50cqw - 50%\)\);/s)
   })

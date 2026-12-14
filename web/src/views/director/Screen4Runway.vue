@@ -13,7 +13,7 @@
 
       <div v-if="broadcastActive" class="runway-broadcast" role="status" :aria-label="`大屏广播：${broadcastText}`">
         <div class="broadcast-viewport">
-          <div ref="broadcastTrackRef" class="broadcast-track" :style="broadcastTrackStyle">
+          <div :key="broadcastText" ref="broadcastTrackRef" class="broadcast-track" :style="broadcastTrackStyle">
             <span class="broadcast-text">
               <span class="broadcast-copy">{{ broadcastText }}<span class="broadcast-glow" aria-hidden="true">{{ broadcastText }}</span></span>
             </span>
@@ -611,17 +611,61 @@ const broadcastTrackStyle = computed(() => {
   return style
 })
 
+const BROADCAST_SPEED = 70
+let broadcastFrameMs: number | null = null
+
+// 步进节奏必须对齐刷新周期：若一步耗时与一帧不成整数比，每帧前进的像素数会在 1/2 之间周期性切换，
+// 肉眼即"卡顿"。这里在 [帧间隔/4, 帧间隔×4] 内取最接近目标速度的步长，使每帧恰好前进整数个设备像素。
+function alignedBroadcastTiming(travel: number, dpr: number, frameMs: number) {
+  const steps = Math.max(1, Math.round(travel * dpr))
+  const target = 1000 / (BROADCAST_SPEED * dpr)
+  const candidates = [1, 2, 3, 4].map(k => frameMs / k).concat([2, 3, 4].map(m => frameMs * m))
+  const stepMs = candidates.reduce((best, ms) =>
+    Math.abs(Math.log(ms / target)) < Math.abs(Math.log(best / target)) ? ms : best
+  )
+  return { steps, durationMs: steps * stepMs }
+}
+
+// rAF 连续采样取最小间隔作为帧时长（后台标签页不触发 rAF，400ms 后按 60Hz 兜底）。
+function measureBroadcastFrame(): Promise<number> {
+  if (broadcastFrameMs) return Promise.resolve(broadcastFrameMs)
+  return new Promise(resolve => {
+    const gaps: number[] = []
+    let last = 0
+    const finish = () => {
+      const min = Math.min(...gaps)
+      broadcastFrameMs = gaps.length >= 8 && min >= 6 && min <= 20 ? min : 1000 / 60
+      resolve(broadcastFrameMs)
+    }
+    const timer = window.setTimeout(finish, 400)
+    const tick = (now: number) => {
+      if (last) gaps.push(now - last)
+      last = now
+      if (gaps.length >= 8) {
+        window.clearTimeout(timer)
+        finish()
+        return
+      }
+      requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })
+}
+
 watch([broadcastActive, broadcastText], async ([active]) => {
   if (!active) return
+  const text = broadcastText.value
+  const frameMs = await measureBroadcastFrame()
+  if (broadcastText.value !== text) return
   await nextTick()
   const track = broadcastTrackRef.value
   const viewportWidth = track?.parentElement?.clientWidth ?? 0
   if (viewportWidth > 0) {
     const dpr = window.devicePixelRatio || 1
     const travel = viewportWidth + (track?.offsetWidth ?? 0)
-    broadcastDuration.value = Math.max(10, Math.round(travel / 70))
+    const { steps, durationMs } = alignedBroadcastTiming(travel, dpr, frameMs)
+    broadcastDuration.value = durationMs / 1000
     // 起点对齐整设备像素，终点 = 起点 - steps/dpr：每步位移严格等于 1/dpr CSS px，全程无亚像素漂移。
-    const steps = Math.max(1, Math.round(travel * dpr))
     const from = Math.round(viewportWidth * dpr) / dpr
     broadcastSteps.value = steps
     track?.style.setProperty('--bc-from', `${from}px`)
@@ -1660,6 +1704,14 @@ onUnmounted(() => {
   height: 44px;
   display: flex;
   align-items: center;
+  // 播报字体只用系统自带常用字体（不加载网络字体，内网/无 GPU 机器零等待、零回退闪烁），
+  // 按平台逐级兜底：Windows 微软雅黑 → macOS 苹方/冬青黑 → Linux 思源黑体/Noto/文泉驿 → 系统 UI 字体。
+  // 这些字体都有真正的粗体字面，font-weight: 700 不会触发浏览器"伪粗体"描边（伪粗体在低端机上发糊）。
+  font-family:
+    'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB',
+    'Noto Sans CJK SC', 'Source Han Sans SC', 'WenQuanYi Micro Hei', system-ui, sans-serif;
+  // macOS 下关闭次像素抗锯齿：深色底上的浅色粗体笔画更匀净、不发胖；Windows/Linux 忽略此属性。
+  -webkit-font-smoothing: antialiased;
   animation: legend-arrive .6s cubic-bezier(.2, .8, .25, 1) both;
 }
 
@@ -1697,9 +1749,9 @@ $broadcast-mask: linear-gradient(90deg,
   animation: broadcast-scroll 30s linear infinite;
 }
 
-// 重要播报配色：暖白热核 + 琥珀贴边辉光的"熔金"层次——字形用高亮暖白保证最大对比与锐利度。
-// 中段清晰优先：文本层辉光半径收紧到 ≤ 2px，只做贴边暖光；中文笔画密、字距仅约 2px，
-// 宽半径会把字腔与字间晕开、在文字后方糊成一块光板，更远的氛围光交给 glow 呼吸层以极低透明度承担。
+// 重要播报配色："白热字芯 + 熔金贴边"——字芯纯白取深蓝底上的最大对比（顶栏最亮元素），
+// 2px 饱和琥珀贴边光把白字从背景里"顶"出来，远看仍有暖色轮廓；中段清晰优先：文本层辉光半径 ≤ 2px，
+// 中文笔画密、字距仅约 3px，宽半径会把字腔与字间晕开、在文字后方糊成一块光板，氛围光交给 glow 呼吸层。
 // 辉光全部由 text-shadow 承担（不用 filter / 渐变裁剪），避免合成层重采样导致滚动时文字发虚。
 // 呼吸辉光拆层：底层文字只携带静态贴边辉光（一次光栅化，字形任何帧都锐利）；
 // 上层同字形 glow 层仅做 opacity 呼吸（合成器动画），替代逐帧重绘 + 重算多重 text-shadow 模糊——
@@ -1709,25 +1761,25 @@ $broadcast-mask: linear-gradient(90deg,
   align-items: center;
   gap: 14px;
   flex: 0 0 auto;
-  color: #fff6df;
-  // 22px：高于图例/整体进度（18px）一级，让播报成为顶栏主角。
-  font-size: 22px;
+  color: #fff;
+  // 26px：高于图例/整体进度（18px）两级，播报是顶栏主角，大屏远距离也可读。
+  font-size: 26px;
   font-weight: 700;
-  letter-spacing: .12em;
+  letter-spacing: .1em;
   line-height: 1;
-  // 1px 白色提亮 + 2px 琥珀贴边光：足够"熔金"，又不糊字。
+  // 1px 白色提亮 + 2px 饱和琥珀贴边光：白热字芯带熔金轮廓，够醒目又不糊字。
   text-shadow:
-    0 0 1px rgba(255, 255, 255, .9),
-    0 0 2px rgba(255, 230, 170, .5);
+    0 0 1px rgba(255, 255, 255, .95),
+    0 0 2px rgba(255, 184, 56, .8);
 
-  // 消息起始的菱形标记随文本滚动，点明"一条完整播报"的边界。
+  // 消息起始的菱形标记随文本滚动，点明"一条完整播报"的边界；与跑道推进光同色系，呼应"进行中"。
   &::before {
     content: '◆';
     flex: 0 0 auto;
-    color: #ffd873;
-    font-size: 10px;
+    color: #ffb036;
+    font-size: 12px;
     line-height: 1;
-    text-shadow: 0 0 4px rgba(255, 190, 80, .6);
+    text-shadow: 0 0 6px rgba(255, 176, 54, .9);
     transform: translateY(-.5px);
   }
 }
@@ -1741,12 +1793,12 @@ $broadcast-mask: linear-gradient(90deg,
   position: absolute;
   inset: 0;
   color: transparent;
-  opacity: .12;
+  opacity: .2;
   pointer-events: none;
-  // 呼吸层只做极淡的暖色氛围光：峰值也不会在文字后方糊成光板，中段读起来始终清晰。
+  // 呼吸层只做暖色氛围光：峰值也不会在文字后方糊成光板，中段读起来始终清晰。
   text-shadow:
-    0 0 5px rgba(255, 214, 120, .6),
-    0 0 12px rgba(255, 150, 24, .14);
+    0 0 5px rgba(255, 214, 120, .8),
+    0 0 12px rgba(255, 150, 24, .3);
   will-change: opacity;
   animation: broadcast-glow-breathe 2.6s ease-in-out infinite;
 }
@@ -1757,11 +1809,11 @@ $broadcast-mask: linear-gradient(90deg,
   to { transform: translateX(var(--bc-to, -100%)); }
 }
 
-// 播报辉光呼吸：只动 glow 层的 opacity（合成器推进），字形本体不动不重绘；峰值 ≤ .45 保持克制。
+// 播报辉光呼吸：只动 glow 层的 opacity（合成器推进），字形本体不动不重绘；峰值 ≤ .5 保持克制。
 @keyframes broadcast-glow-breathe {
   0%,
-  100% { opacity: .12; }
-  50% { opacity: .45; }
+  100% { opacity: .2; }
+  50% { opacity: .5; }
 }
 
 .runway-svg {
