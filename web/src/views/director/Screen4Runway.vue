@@ -626,22 +626,28 @@ function alignedBroadcastTiming(travel: number, dpr: number, frameMs: number) {
   return { steps, durationMs: steps * stepMs }
 }
 
-// rAF 连续采样取最小间隔作为帧时长（后台标签页不触发 rAF，400ms 后按 60Hz 兜底）。
+// rAF 连续采样帧间隔（后台标签页不触发 rAF，400ms 后按 60Hz 兜底）。
+// 窗口内无丢帧（最大间隔 ≤ 最小间隔 ×1.2）时取均值，最贴近真实刷新周期、步进不随时间漂移；
+// 混入长帧时取中位数，既抵御离群值又不被丢帧拉高。
 function measureBroadcastFrame(): Promise<number> {
   if (broadcastFrameMs) return Promise.resolve(broadcastFrameMs)
   return new Promise(resolve => {
     const gaps: number[] = []
     let last = 0
     const finish = () => {
-      const min = Math.min(...gaps)
-      broadcastFrameMs = gaps.length >= 8 && min >= 6 && min <= 20 ? min : 1000 / 60
+      const sorted = [...gaps].sort((a, b) => a - b)
+      const steady = sorted[sorted.length - 1] <= sorted[0] * 1.2
+      const estimate = steady
+        ? gaps.reduce((sum, gap) => sum + gap, 0) / gaps.length
+        : sorted[Math.floor(sorted.length / 2)]
+      broadcastFrameMs = gaps.length >= 8 && estimate >= 6 && estimate <= 20 ? estimate : 1000 / 60
       resolve(broadcastFrameMs)
     }
     const timer = window.setTimeout(finish, 400)
     const tick = (now: number) => {
       if (last) gaps.push(now - last)
       last = now
-      if (gaps.length >= 8) {
+      if (gaps.length >= 16) {
         window.clearTimeout(timer)
         finish()
         return
@@ -903,12 +909,25 @@ function triggerRunwayAbsorption(root: HTMLElement, x: number, y: number) {
 // 旧方案由 rAF 逐帧写 transform：主线程被 SVG 虚线/播报等动画占用时帧回调迟到，光带随之忽快忽慢。
 // 现改为 CSS transform 动画——由合成线程独立推进，主线程卡顿不影响扫描节奏。
 // 时间函数取 steps(N)：每步恰好 1 个设备像素，位图仅做整数平移不重采样，同时消除百分比位移的亚像素微振。
+// 步进节奏还须对齐刷新周期：周期固定 10s 时步长与帧间隔不成整数比，每帧位移会在 k/k-1 个设备像素间
+// 周期性切换（60Hz 1x 机器约每 5 帧停顿一拍，125%/150% 缩放则 1,1,1,2 跳动），肉眼即"卡顿"。
+// 故周期按实测帧间隔微调为 steps × frameMs / k（k = 每帧步数，取 1~4 中最接近 10s 基准速度者），
+// 保证每帧恰好前进 k 个设备像素。速度因此只能取 k×刷新率/dpr 的离散值，周期会偏离 10s 基准
+// （行程 ~770px、60Hz 时约 12.8s）——匀速优先于精确周期，这是刻意取舍。
 const scanlineRef = ref<HTMLElement | null>(null)
 let scanlineResizeObserver: ResizeObserver | null = null
+const SCAN_PERIOD_MS = 10000
+
+function alignedScanStepMs(steps: number, frameMs: number) {
+  const ideal = (steps * frameMs) / SCAN_PERIOD_MS
+  const k = [1, 2, 3, 4].reduce((best, n) =>
+    Math.abs(Math.log(n / ideal)) < Math.abs(Math.log(best / ideal)) ? n : best)
+  return frameMs / k
+}
 
 // 量取面板/光带高度并写入 CSS 变量：--scan-from/--scan-to 为起止位移（上缘外 → 下缘外），--scan-steps 为步数，
-// 使 (to - from) × dpr / steps 恰为 1——动画每步下移 1 个设备像素。
-function syncScanlineMetrics() {
+// 使 (to - from) × dpr / steps 恰为 1——动画每步下移 1 个设备像素；--scan-duration 为对齐帧间隔后的周期。
+async function syncScanlineMetrics() {
   const panel = rootRef.value
   const beam = scanlineRef.value
   if (!panel || !beam) return
@@ -919,6 +938,8 @@ function syncScanlineMetrics() {
   panel.style.setProperty('--scan-from', `${-beamHeight}px`)
   panel.style.setProperty('--scan-to', `${steps / dpr - beamHeight}px`)
   panel.style.setProperty('--scan-steps', String(steps))
+  const frameMs = await measureBroadcastFrame()
+  panel.style.setProperty('--scan-duration', `${(steps * alignedScanStepMs(steps, frameMs)) / 1000}s`)
 }
 
 onMounted(() => {
@@ -966,10 +987,11 @@ onUnmounted(() => {
   flex: 1 1 auto;
   min-height: 0;
   overflow: hidden;
-  // 扫描线起止位移与步数的测量前兜底值（挂载后由 syncScanlineMetrics 覆盖）：上缘外 → 下缘外。
+  // 扫描线起止位移、步数与周期的测量前兜底值（挂载后由 syncScanlineMetrics 覆盖）：上缘外 → 下缘外。
   --scan-from: -100%;
   --scan-to: 1100%;
   --scan-steps: 1;
+  --scan-duration: 10s;
   isolation: isolate;
   contain: paint style;
   border-radius: 18px;
@@ -991,6 +1013,7 @@ onUnmounted(() => {
 // 无 GPU（软件渲染）流畅性约定：
 // 1. 位移交给 CSS transform 动画，由合成线程独立推进——主线程被 SVG 虚线/播报等动画占用时也不丢拍；
 // 2. 时间函数 steps(var(--scan-steps))：每步恰好 1 个设备像素，位图仅整数平移不重采样，杜绝亚像素微振；
+//    周期 var(--scan-duration) 由脚本按实测帧间隔对齐，使每帧恰好前进整数个设备像素，杜绝步长/帧周期错拍；
 // 3. 前沿辉光用渐变烘焙进静态位图，禁用 box-shadow 模糊（软件渲染下模糊会逐帧重算）；
 // 4. 进出场交给面板 overflow 裁切做几何揭示（光束"入画"），不引入第二运动属性；
 // 5. 光带仅占面板高 10%——合成层位图面积与每次搬运量的硬上限。
@@ -1004,7 +1027,7 @@ onUnmounted(() => {
   pointer-events: none;
   transform: translateY(var(--scan-from));
   will-change: transform;
-  animation: runway-scanline-sweep 10s steps(var(--scan-steps), end) 1.1s infinite both;
+  animation: runway-scanline-sweep var(--scan-duration) steps(var(--scan-steps), end) 1.1s infinite both;
   // 180deg：渐变 0% 在上、100% 在下——亮前沿贴底缘（行进方向），拖尾向上渐暗；
   // 左右端用静态遮罩羽化（一次光栅化），光带如悬浮掠过跑道而非整宽硬边。
   background: linear-gradient(180deg,
